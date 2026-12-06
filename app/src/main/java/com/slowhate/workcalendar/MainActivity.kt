@@ -115,12 +115,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.AlertDialog
 import myapps.sync.SyncPanel
 import com.slowhate.workcalendar.ui.theme.WorkCalendarTheme
+import com.slowhate.workcalendar.widget.WorkWidgetUpdater
 import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        WorkWidgetUpdater.ensureScheduled(this)
 
         setContent {
             val context = LocalContext.current.applicationContext
@@ -277,6 +279,11 @@ fun MainApp(
     val syncServerActive by viewModel.syncServerActive.collectAsState()
     val syncStatus by viewModel.syncStatus.collectAsState()
     val importStatus by viewModel.importStatus.collectAsState()
+
+    val widgetContext = LocalContext.current
+    LaunchedEffect(schedules, overrides, notes, customHolidays, events, templates, appSettings) {
+        WorkWidgetUpdater.updateNow(widgetContext)
+    }
 
     BackHandler(enabled = isEditMode) { isEditMode = false }
     BackHandler(enabled = showSettings && settingsSection != null) { settingsSection = null }

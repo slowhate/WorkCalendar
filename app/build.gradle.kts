@@ -16,4 +16,5 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(project(":core"))
     implementation(project(":sync"))
+    implementation(libs.androidx.work.runtime.ktx)
 }
