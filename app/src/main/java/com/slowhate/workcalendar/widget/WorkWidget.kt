@@ -154,8 +154,18 @@ class WorkWidgetWorker(
 }
 
 class WorkWidgetProvider : AppWidgetProvider() {
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        // Виджет добавлен на стол — гарантируем ежечасное обновление
+        // Рисуем контент сразу — не ждём воркера
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                WorkWidgetUpdater.refreshAll(context)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+        // И гарантируем, что ежечасное обновление запланировано
         WorkWidgetUpdater.ensureScheduled(context)
     }
 
@@ -163,4 +173,3 @@ class WorkWidgetProvider : AppWidgetProvider() {
         WorkWidgetUpdater.ensureScheduled(context)
     }
 }
-
