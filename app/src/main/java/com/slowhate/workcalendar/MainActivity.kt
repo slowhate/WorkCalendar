@@ -1,0 +1,1993 @@
+package com.slowhate.workcalendar
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.slowhate.workcalendar.data.ScheduleEntity
+import com.slowhate.workcalendar.data.WorkDatabase
+import com.slowhate.workcalendar.domain.DayInfo
+import com.slowhate.workcalendar.domain.DayKind
+import com.slowhate.workcalendar.domain.daysUntilNext
+import com.slowhate.workcalendar.domain.resolveDay
+import com.slowhate.workcalendar.ui.ThemeMode
+import com.slowhate.workcalendar.ui.WorkViewModel
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.runtime.derivedStateOf
+import java.time.format.TextStyle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
+import com.slowhate.workcalendar.data.EventEntity
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import com.slowhate.workcalendar.data.ShiftTemplateEntity
+import com.slowhate.workcalendar.domain.fixedHolidayDates
+import java.time.DayOfWeek
+import kotlin.math.roundToInt
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val context = LocalContext.current.applicationContext
+            val database = remember { WorkDatabase.build(context) }
+
+            val viewModel: WorkViewModel = viewModel {
+                WorkViewModel(
+                    database.scheduleDao(),
+                    database.dayOverrideDao(),
+                    database.noteDao(),
+                    database.holidayDao(),
+                    database.eventDao(),
+                    database.settingsDao(),
+                    database.shiftTemplateDao()
+                )
+            }
+
+            val themeMode by viewModel.themeMode.collectAsState()
+            val view = LocalView.current
+            val useDarkTheme = themeMode == ThemeMode.DARK ||
+                    (themeMode == ThemeMode.SYSTEM && isSystemInDarkTheme())
+
+            LaunchedEffect(useDarkTheme) {
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars =
+                    !useDarkTheme
+            }
+
+            WorkCalendarTheme(themeMode) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    MainApp(viewModel = viewModel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WorkCalendarTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
+    val dark = themeMode == ThemeMode.DARK ||
+            (themeMode == ThemeMode.SYSTEM && isSystemInDarkTheme())
+    MaterialTheme(
+        colorScheme = if (dark) darkColorScheme() else lightColorScheme(),
+        content = content
+    )
+}
+
+@Composable
+fun MainApp(viewModel: WorkViewModel) {
+    val schedules by viewModel.schedules.collectAsState()
+    val overrides by viewModel.overrides.collectAsState()
+    val notes by viewModel.notes.collectAsState()
+    val customHolidays by viewModel.holidays.collectAsState()
+    val holidaysAreDaysOff by viewModel.holidaysAreDaysOff.collectAsState()
+    val themeMode by viewModel.themeMode.collectAsState()
+    val events by viewModel.events.collectAsState()
+    val templates by viewModel.templates.collectAsState()
+    val appSettings by viewModel.appSettings.collectAsState()
+
+    val weekStart = appSettings["week_start"]?.toIntOrNull() ?: 1
+    val is24h = (appSettings["time_format"] ?: "24H") == "24H"
+    val holidayColor = appSettings["holiday_color"] ?: "blue"
+
+
+    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showDaySheet by remember { mutableStateOf(false) }
+    var showAssignSheet by remember { mutableStateOf(false) }
+    var isEditMode by remember { mutableStateOf(false) }
+    var scrollToTodayTick by remember { mutableStateOf(0) }
+    var settingsSection by remember { mutableStateOf<String?>(null) }
+    val today = remember { LocalDate.now() }
+
+    val effectiveHolidays = remember(customHolidays, appSettings, today) {
+        val disabled = appSettings["holidays_disabled"]
+            ?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+        (fixedHolidayDates(today.year) + fixedHolidayDates(today.year + 1))
+            .filter { it.value !in disabled } + customHolidays
+    }
+
+    val resolve = remember(schedules, overrides, effectiveHolidays, holidaysAreDaysOff) {
+        { date: LocalDate ->
+            resolveDay(date, schedules, overrides, effectiveHolidays, holidaysAreDaysOff)
+        }
+    }
+
+    val dayInfo = remember(selectedDate, resolve) { resolve(selectedDate) }
+    val untilNextRest = remember(selectedDate, resolve) {
+        daysUntilNext(selectedDate, setOf(DayKind.REST, DayKind.HOLIDAY, DayKind.VACATION), resolve)
+    }
+    val untilNextWork = remember(selectedDate, resolve) {
+        daysUntilNext(selectedDate, setOf(DayKind.WORK, DayKind.EXTRA_WORK), resolve)
+    }
+
+    // Лента месяцев живёт здесь, чтобы шапка показывала видимый месяц
+    val months = remember(schedules) {
+        val earliest = (schedules.minOfOrNull { it.startDate } ?: today).let {
+            if (it.isAfter(today)) today else it
+        }
+        val startMonth = YearMonth.from(earliest).minusMonths(1)
+        val endMonth = YearMonth.now().plusMonths(12)
+        val count = ChronoUnit.MONTHS.between(startMonth, endMonth) + 1
+        (0 until count.coerceAtLeast(1)).map { startMonth.plusMonths(it.toLong()) }
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = months.indexOf(YearMonth.now()).coerceAtLeast(0)
+    )
+    val visibleMonth by remember(months) {
+        derivedStateOf {
+            val info = listState.layoutInfo.visibleItemsInfo
+            val vpStart = listState.layoutInfo.viewportStartOffset
+            val vpEnd = listState.layoutInfo.viewportEndOffset
+            val best = info.maxByOrNull { item ->
+                minOf(vpEnd, item.offset + item.size) - maxOf(vpStart, item.offset)
+            }
+            best?.let { months.getOrNull(it.index) } ?: YearMonth.now()
+        }
+    }
+
+    BackHandler(enabled = isEditMode) { isEditMode = false }
+    BackHandler(enabled = showSettings && settingsSection != null) { settingsSection = null }
+    BackHandler(enabled = showSettings && settingsSection == null) { showSettings = false }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            CalendarTopBar(
+                month = visibleMonth,
+                onMenuClick = { showSettings = true }
+            )
+            CalendarFeed(
+                months = months,
+                listState = listState,
+                resolve = resolve,
+                notes = notes,
+                scrollToTodayTick = scrollToTodayTick,
+                onDayClick = { date ->
+                    selectedDate = date
+                    if (isEditMode) showAssignSheet = true else showDaySheet = true
+                },
+                modifier = Modifier.weight(1f),
+                events = events,
+                firstDayOfWeek = weekStart,
+                holidayColor = holidayColor,
+                )
+        }
+
+        // Кнопки снизу справа
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(16.dp),
+            horizontalAlignment = Alignment.End
+        ) {
+            if (selectedDate != today) {
+                Button(
+                    onClick = {
+                        selectedDate = LocalDate.now()
+                        scrollToTodayTick++
+                    },
+                    shape = RoundedCornerShape(24.dp)
+                ) { Text("Сегодня") }
+                Spacer(Modifier.height(12.dp))
+            }
+            FloatingActionButton(
+                onClick = { isEditMode = !isEditMode },
+                containerColor = if (isEditMode)
+                    MaterialTheme.colorScheme.primaryContainer else FloatingActionButtonDefaults.containerColor
+            ) {
+                Icon(
+                    imageVector = if (isEditMode) Icons.Filled.Close else Icons.Filled.Edit,
+                    contentDescription = if (isEditMode) "Выйти из редактирования" else "Режим редактирования"
+                )
+            }
+        }
+    }
+
+    if (showDaySheet) {
+        DayDetailsSheet(
+            date = selectedDate,
+            info = dayInfo,
+            untilNextRest = untilNextRest,
+            untilNextWork = untilNextWork,
+            overrideStatus = overrides[selectedDate],
+            noteText = notes[selectedDate] ?: "",
+            onSaveNote = { viewModel.saveNote(selectedDate, it) },
+            onDismiss = { showDaySheet = false },
+            onToggleVacation = { viewModel.toggleOverride(selectedDate, "VACATION") },
+            onToggleExtraWork = { viewModel.toggleOverride(selectedDate, "EXTRA_WORK") },
+            onClearOverride = { viewModel.clearOverride(selectedDate) },
+            events = events[selectedDate].orEmpty(),
+            onAddEvent = { title, time -> viewModel.addEvent(selectedDate, title, time) },
+            onDeleteEvent = { viewModel.deleteEvent(it) },
+            is24h = is24h
+            )
+    }
+
+    if (showSettings) {
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            when (settingsSection) {
+                null -> SettingsHub(
+                    onOpen = { settingsSection = it },
+                    onBack = { showSettings = false }
+                )
+                "schedules" -> SchedulesScreen(
+                    schedules = schedules,
+                    appSettings = appSettings,
+                    onSetSetting = viewModel::setSettingRaw,
+                    onAddSchedule = viewModel::addSchedule,
+                    onDeleteSchedule = viewModel::deleteSchedule,
+                    onBack = { settingsSection = null }
+                )
+                "holidays" -> HolidaysScreen(
+                    customHolidays = customHolidays,
+                    holidaysAreDaysOff = holidaysAreDaysOff,
+                    appSettings = appSettings,
+                    onSetSetting = viewModel::setSettingRaw,
+                    onHolidaysToggle = viewModel::setHolidaysAreDaysOff,
+                    onAddHoliday = viewModel::addHoliday,
+                    onDeleteHoliday = viewModel::deleteHoliday,
+                    onBack = { settingsSection = null }
+                )
+                "appearance" -> AppearanceScreen(
+                    themeMode = themeMode,
+                    holidayColor = holidayColor,
+                    onThemeChange = viewModel::setThemeMode,
+                    onSetHolidayColor = { viewModel.setSettingRaw("holiday_color", it) },
+                    onBack = { settingsSection = null }
+                )
+                "reports" -> ReportsScreen(
+                    resolve = resolve,
+                    templates = templates,
+                    appSettings = appSettings,
+                    onSetSetting = viewModel::setSettingRaw,
+                    onBack = { settingsSection = null }
+                )
+                "templates" -> TemplatesScreen(
+                    templates = templates,
+                    onAdd = viewModel::addTemplate,
+                    onDelete = viewModel::deleteTemplate,
+                    onBack = { settingsSection = null }
+                )
+            }
+        }
+    }
+
+    if (showAssignSheet) {
+        AssignDaySheet(
+            date = selectedDate,
+            templates = templates,
+            currentStatus = overrides[selectedDate],
+            onPick = { status ->
+                if (status == null) viewModel.clearOverride(selectedDate)
+                else viewModel.toggleOverride(selectedDate, status)
+            },
+            onDismiss = { showAssignSheet = false }
+        )
+    }
+}
+
+// ---------- Шапка с видимым месяцем ----------
+
+@Composable
+private fun CalendarTopBar(
+    month: YearMonth,
+    onMenuClick: () -> Unit
+) {
+    val ruLocale = remember { Locale.forLanguageTag("ru") }
+    val title = remember(month, ruLocale) {
+        month.month.getDisplayName(TextStyle.FULL_STANDALONE, ruLocale)
+            .replaceFirstChar { it.uppercase(ruLocale) } + " ${month.year}"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onMenuClick) {
+            Text("☰", fontSize = 24.sp)
+        }
+    }
+}
+
+// ---------- Шторка назначения: режим редактирования ----------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AssignDaySheet(
+    date: LocalDate,
+    templates: List<ShiftTemplateEntity>,
+    currentStatus: String?,
+    onPick: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ruLocale = remember { Locale.forLanguageTag("ru") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", ruLocale))
+                    .replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            val statusColors = mapOf(
+                "EXTRA_WORK" to Color(0xFFD9C6F0),
+                "VACATION" to Color(0xFFF2C88A),
+                "SICK" to Color(0xFFAFC9F2),
+                "TRAINING" to Color(0xFFA8D9B5),
+                "WORK" to Color(0xFFD9C6F0)
+            )
+
+            data class Option(val status: String, val emoji: String, val label: String, val bg: Color)
+
+            val options = templates.distinctBy { it.status }.map { tpl ->
+                Option(
+                    status = tpl.status,
+                    emoji = tpl.emoji,
+                    label = tpl.name,
+                    bg = statusColors[tpl.status] ?: Color(0xFFD9C6F0)
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth()) {
+                options.forEach { option ->
+                    val selected = currentStatus == option.status
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onPick(option.status) },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .background(
+                                    if (selected) option.bg.copy(alpha = 1f)
+                                    else option.bg.copy(alpha = 0.6f),
+                                    CircleShape
+                                )
+                                .then(
+                                    if (selected) Modifier.border(
+                                        2.dp, MaterialTheme.colorScheme.primary, CircleShape
+                                    ) else Modifier
+                                )
+                        ) {
+                            Text(text = option.emoji, fontSize = 24.sp)
+                        }
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            if (currentStatus != null) {
+                OutlinedButton(
+                    onClick = { onPick(null) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Убрать отметку") }
+            }
+        }
+    }
+}
+
+// ---------- Вертикальная лента месяцев ----------
+
+@Composable
+private fun CalendarFeed(
+    months: List<YearMonth>,
+    listState: LazyListState,
+    resolve: (LocalDate) -> DayInfo,
+    notes: Map<LocalDate, String>,
+    scrollToTodayTick: Int,
+    onDayClick: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
+    events: Map<LocalDate, List<EventEntity>>,
+    firstDayOfWeek: Int,
+    holidayColor: String
+) {
+    val today = remember { LocalDate.now() }
+
+    LaunchedEffect(scrollToTodayTick) {
+        if (scrollToTodayTick > 0) {
+            val idx = months.indexOf(YearMonth.now())
+            if (idx >= 0) listState.animateScrollToItem(idx)
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        items(
+            count = months.size,
+            key = { index -> months[index].toString() },
+            contentType = { "month" }
+        ) { index ->
+            MonthBlock(
+                month = months[index],
+                resolve = resolve,
+                notes = notes,
+                today = today,
+                onDayClick = onDayClick,
+                events = events,
+                firstDayOfWeek = firstDayOfWeek,
+                holidayColor = holidayColor
+            )
+            if (index != months.lastIndex) {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthBlock(
+    month: YearMonth,
+    resolve: (LocalDate) -> DayInfo,
+    notes: Map<LocalDate, String>,
+    today: LocalDate,
+    onDayClick: (LocalDate) -> Unit,
+    events: Map<LocalDate, List<EventEntity>>,
+    firstDayOfWeek: Int,
+    holidayColor: String
+) {
+    val ruLocale = remember { Locale.forLanguageTag("ru") }
+    val title = remember(month, ruLocale) {
+        month.month.getDisplayName(TextStyle.FULL_STANDALONE, ruLocale)
+            .replaceFirstChar { it.uppercase(ruLocale) } + " ${month.year}"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(vertical = 8.dp)
+            )
+
+            val daysOfWeek = remember(firstDayOfWeek, ruLocale) {
+                (0 until 7).map { i ->
+                    val dow = DayOfWeek.of(((firstDayOfWeek - 1 + i) % 7) + 1)
+                    dow.getDisplayName(TextStyle.SHORT, ruLocale)
+                        .replaceFirstChar { it.uppercase(ruLocale) }.take(2)
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                daysOfWeek.forEach { day ->
+                    Text(
+                        text = day,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            val weeks = remember(month, firstDayOfWeek) {
+                val leading = ((month.atDay(1).dayOfWeek.value - firstDayOfWeek) + 7) % 7
+                val cells: List<Int?> = List(leading) { null } + (1..month.lengthOfMonth()).toList()
+                cells.chunked(7)
+            }
+
+            weeks.forEach { week ->
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    week.forEach { day ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(8.dp)
+                        ) {
+                            if (day != null) {
+                                val date = month.atDay(day)
+                                DayCell(
+                                    dayNumber = day,
+                                    kind = resolve(date).kind,
+                                    eventLabel = events[date]?.firstOrNull()?.title,
+                                    isNoted = !notes[date].isNullOrBlank(),
+                                    isToday = date == today,
+                                    holidayColor = holidayColor,
+                                    onClick = { onDayClick(date) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                    repeat(7 - week.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- Ячейка дня ----------
+@Composable
+private fun DayCell(
+    dayNumber: Int,
+    kind: DayKind,
+    eventLabel: String?,
+    isNoted: Boolean,
+    isToday: Boolean,
+    holidayColor: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+
+    // Цвета чисел праздника
+    val holidayNumberColor = when (holidayColor) {
+        "orange" -> if (isDark) Color(0xFFF2C88A) else Color(0xFF7A4A00)
+        "green" -> if (isDark) Color(0xFF9ADBA8) else Color(0xFF14532D)
+        "purple" -> if (isDark) Color(0xFFD0B3F5) else Color(0xFF4A1A7A)
+        else -> if (isDark) Color(0xFF8FC7F5) else Color(0xFF0B3A5F)
+    }
+    // Подсветка текущего дня: светлый фон в тёмной теме, сероватый в светлой
+    val todayBg = if (isDark) Color(0xFF3A4148) else Color(0xFFE6E6E6)
+
+    // Плашка появляется только там, где есть подпись. У праздника и выходного её нет
+    data class Chip(val label: String, val bg: Color, val text: Color)
+
+    val chip: Chip? = when (kind) {
+        DayKind.WORK -> Chip("Работа", colors.secondaryContainer, colors.onSecondaryContainer)
+        DayKind.EXTRA_WORK -> Chip("Отраб.", colors.secondaryContainer, colors.onSecondaryContainer)
+        DayKind.VACATION -> Chip("Отпуск", colors.tertiaryContainer, colors.onTertiaryContainer)
+        DayKind.SICK -> Chip("Больн.", colors.tertiaryContainer, colors.onTertiaryContainer)
+        DayKind.TRAINING -> Chip("Обуч.", colors.primaryContainer, colors.onPrimaryContainer)
+        DayKind.HOLIDAY, DayKind.REST -> null
+    }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (isToday) todayBg else Color.Transparent,
+                RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onClick)   // вся клетка — зона нажатия
+            .padding(vertical = 2.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Число дня: у праздника свой цвет, жирное при статусе или «сегодня»
+        Text(
+            text = dayNumber.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (kind == DayKind.HOLIDAY) holidayNumberColor else colors.onSurface,
+            fontWeight = if (chip != null || isToday) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+
+        // Плашка статуса или пустое место той же высоты — чтобы ряды клеток были ровными
+        if (chip != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(chip.bg, RoundedCornerShape(6.dp))
+            ) {
+                Text(
+                    text = chip.label,
+                    color = chip.text,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.height(22.dp))
+        }
+
+        // Событие под плашкой + точка заметки
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(16.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isNoted) {
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .background(colors.onSurfaceVariant, CircleShape)
+                    )
+                    if (eventLabel != null) Spacer(Modifier.width(3.dp))
+                }
+                if (eventLabel != null) {
+                    Text(
+                        text = "• $eventLabel",
+                        color = colors.onSurface,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------- Нижняя шторка дня ----------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DayDetailsSheet(
+    date: LocalDate,
+    info: DayInfo,
+    untilNextRest: Int?,
+    untilNextWork: Int?,
+    overrideStatus: String?,
+    noteText: String,
+    onToggleVacation: () -> Unit,
+    onToggleExtraWork: () -> Unit,
+    onSaveNote: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onClearOverride: () -> Unit,
+    events: List<EventEntity>,
+    onAddEvent: (String, String?) -> Unit,
+    onDeleteEvent: (EventEntity) -> Unit,
+    is24h: Boolean
+    ) {
+    val ruLocale = remember { Locale.forLanguageTag("ru") }
+    var note by remember(date) { mutableStateOf(noteText) }
+    var showAddEvent by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            onSaveNote(note)
+            onDismiss()
+        },
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", ruLocale)),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            // Статус дня: тип, название праздника, время работы и счётчик
+            val isWorkingDay = info.kind == DayKind.WORK || info.kind == DayKind.EXTRA_WORK
+            val kindLabel = when (info.kind) {
+                DayKind.WORK -> "Работа"
+                DayKind.REST -> "Выходной"
+                DayKind.HOLIDAY -> "Праздник"
+                DayKind.VACATION -> "Отпуск"
+                DayKind.EXTRA_WORK -> "Отработка"
+                DayKind.SICK -> "Больничный"
+                DayKind.TRAINING -> "Обучение"
+            }
+            val details = buildList {
+                info.holidayName?.let { add(it) }
+                if (info.schedule?.useTime == true)
+                    add("${formatTime(info.schedule.workStart, is24h)}–${formatTime(info.schedule.workEnd, is24h)}")
+                val count = if (isWorkingDay) untilNextRest else untilNextWork
+                if (count != null) {
+                    add(if (isWorkingDay) "до выходных: $count дн." else "до рабочего дня: $count дн.")
+                }
+            }
+            Text(
+                text = kindLabel,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            if (details.isNotEmpty()) {
+                Text(
+                    text = details.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (overrideStatus != null) {
+                OutlinedButton(
+                    onClick = onClearOverride,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Убрать отметку") }
+            }
+            // События дня
+            Text(
+                text = "События",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (events.isEmpty()) {
+                Text(
+                    text = "Нет событий",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                events.forEach { ev ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ev.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = ev.time ?: "Весь день",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { onDeleteEvent(ev) }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Удалить событие",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = { showAddEvent = true },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("+ Добавить событие") }
+
+            Button(
+                onClick = onToggleVacation,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (overrideStatus == "VACATION") "Отпуск отмечен (нажмите, чтобы отменить)"
+                else "Отметить отпуск")
+            }
+
+            Button(
+                onClick = onToggleExtraWork,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (overrideStatus == "EXTRA_WORK") "Отработка отмечена (нажмите, чтобы отменить)"
+                else "Отметить отработку")
+            }
+
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = { Text("Заметка") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2
+            )
+
+            Button(
+                onClick = {
+                    onSaveNote(note)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Сохранить")
+            }
+        }
+    }
+    if (showAddEvent) {
+        AddEventDialog(
+            onAdd = { title, time ->
+                onAddEvent(title, time)
+                showAddEvent = false
+            },
+            onDismiss = { showAddEvent = false },
+            is24h = is24h
+        )
+    }
+}
+
+// ---------- Диалог добавления события ----------
+
+@Composable
+private fun AddEventDialog(
+    is24h: Boolean,
+    onAdd: (String, String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<LocalTime?>(null) }
+    var showPicker by remember { mutableStateOf(false) }
+    val ruLocale = remember { Locale.forLanguageTag("ru") }
+    val fmt = remember(is24h) {
+        DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a", ruLocale)
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новое событие") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Название") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = { showPicker = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (picked == null) "Выбрать время (необязательно)" else picked!!.format(fmt))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onAdd(title, picked?.format(DateTimeFormatter.ofPattern("HH:mm")))
+                    onDismiss()
+                },
+                enabled = title.isNotBlank()
+            ) { Text("Добавить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
+
+    if (showPicker) {
+        val state = rememberTimePickerState(
+            initialHour = picked?.hour ?: 12,
+            initialMinute = picked?.minute ?: 0,
+            is24Hour = is24h
+        )
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    picked = LocalTime.of(state.hour, state.minute)
+                    showPicker = false
+                }) { Text("ОК") }
+            },
+            dismissButton = { TextButton(onClick = { showPicker = false }) { Text("Отмена") } },
+            text = { TimePicker(state = state) }
+        )
+    }
+}
+
+// ---------- Общие константы и хелперы ----------
+
+private val KIND_LABELS = mapOf(
+    "WORK" to "Работа", "EXTRA_WORK" to "Отработка", "VACATION" to "Отпуск",
+    "SICK" to "Больничный", "TRAINING" to "Обучение"
+)
+
+private val KIND_EMOJI = mapOf(
+    "WORK" to "☀️", "EXTRA_WORK" to "🕐", "VACATION" to "🌴",
+    "SICK" to "🚑", "TRAINING" to "📖"
+)
+
+private fun parseShiftSet(raw: String?, default: String): Set<String> =
+    raw?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: setOf(default)
+
+private fun durationHours(start: String, end: String): Double {
+    val s = LocalTime.parse(start); val e = LocalTime.parse(end)
+    var mins = ChronoUnit.MINUTES.between(s, e)
+    if (mins <= 0) mins += 24 * 60
+    return mins / 60.0
+}
+
+private fun hoursForDay(
+    kind: DayKind,
+    schedule: ScheduleEntity?,
+    templates: List<ShiftTemplateEntity>
+): Double? {
+    val tpl = templates.firstOrNull {
+        it.status == kind.name && !it.allDay && it.startTime != null && it.endTime != null
+    }
+    if (tpl != null) return durationHours(tpl.startTime!!, tpl.endTime!!)
+    return when (kind) {
+        DayKind.WORK -> schedule?.let { if (it.useTime) durationHours(it.workStart, it.workEnd) else 8.0 } ?: 8.0
+        DayKind.EXTRA_WORK -> 4.0
+        DayKind.VACATION, DayKind.SICK, DayKind.TRAINING -> 8.0
+        DayKind.REST, DayKind.HOLIDAY -> null
+    }
+}
+
+private fun formatHours(h: Double, format: String): String {
+    val totalMin = (h * 60).roundToInt()
+    val hh = totalMin / 60
+    val mm = totalMin % 60
+    return if (format == "dot") String.format(Locale.US, "%.1f", h)
+    else if (mm == 0) "$hh ч" else "$hh ч ${mm.toString().padStart(2, '0')} м"
+}
+
+// ---------- Хаб настроек ----------
+
+@Composable
+private fun SettingsHub(onOpen: (String) -> Unit, onBack: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            }
+            Text(
+                text = "Настройки",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+        SettingsRow("Настроить график") { onOpen("schedules") }
+        SettingsRow("Праздники") { onOpen("holidays") }
+        SettingsRow("Оформление") { onOpen("appearance") }
+        SettingsRow("Отчеты") { onOpen("reports") }
+        SettingsRow("Шаблоны") { onOpen("templates") }
+    }
+}
+
+@Composable
+private fun SettingsRow(title: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text("›", fontSize = 22.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ---------- Настроить график ----------
+
+@Composable
+private fun SchedulesScreen(
+    schedules: List<ScheduleEntity>,
+    appSettings: Map<String, String>,
+    onSetSetting: (String, String) -> Unit,
+    onAddSchedule: (String, Int, Int, Boolean, LocalDate, Boolean, LocalTime, LocalTime) -> Unit,
+    onDeleteSchedule: (ScheduleEntity) -> Unit,
+    onBack: () -> Unit
+) {
+    val weekStart = appSettings["week_start"]?.toIntOrNull() ?: 1
+    val timeFormat = appSettings["time_format"] ?: "24H"
+    var showAddSchedule by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            }
+            Text(
+                text = "Настроить график",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Календарь: начало недели и формат времени
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Календарь", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Начало недели", style = MaterialTheme.typography.bodyLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1 to "Понедельник", 6 to "Суббота", 7 to "Воскресенье").forEach { (value, label) ->
+                    FilterChip(
+                        selected = weekStart == value,
+                        onClick = { onSetSetting("week_start", value.toString()) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Text("Формат времени", style = MaterialTheme.typography.bodyLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = timeFormat == "24H",
+                    onClick = { onSetSetting("time_format", "24H") },
+                    label = { Text("24 часа") }
+                )
+                FilterChip(
+                    selected = timeFormat == "12H",
+                    onClick = { onSetSetting("time_format", "12H") },
+                    label = { Text("12 часов") }
+                )
+            }
+        }
+
+        // Графики (перенесено из старых настроек)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Графики", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Активен график с самой поздней датой начала, не превышающей выбранный день. Дни до неё остаются под предыдущим графиком.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            schedules.forEach { schedule ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(schedule.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "${schedule.workDays}/${schedule.restDays}" +
+                                    (if (schedule.isWeekly) ", недельный" else ", сменный") +
+                                    ", с ${schedule.startDate}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (schedule.useTime) {
+                            Text(
+                                text = "${formatTime(schedule.workStart, timeFormat == "24H")}–" +
+                                        formatTime(schedule.workEnd, timeFormat == "24H"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    IconButton(onClick = { onDeleteSchedule(schedule) }) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Удалить график",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Button(onClick = { showAddSchedule = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("+ Добавить график")
+            }
+        }
+    }
+
+    if (showAddSchedule) {
+        ScheduleEditSheet(onSave = onAddSchedule, onDismiss = { showAddSchedule = false })
+    }
+}
+
+// ---------- Праздники ----------
+
+@Composable
+private fun HolidaysScreen(
+    customHolidays: Map<LocalDate, String>,
+    holidaysAreDaysOff: Boolean,
+    appSettings: Map<String, String>,
+    onSetSetting: (String, String) -> Unit,
+    onHolidaysToggle: (Boolean) -> Unit,
+    onAddHoliday: (LocalDate, String) -> Unit,
+    onDeleteHoliday: (LocalDate) -> Unit,
+    onBack: () -> Unit
+) {
+    val ruLocale = remember { Locale.forLanguageTag("ru") }
+    val today = remember { LocalDate.now() }
+    val disabledNames = appSettings["holidays_disabled"]
+        ?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+    var showAddHoliday by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            }
+            Text(
+                text = "Праздники",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Праздники — выходные", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Switch(checked = holidaysAreDaysOff, onCheckedChange = onHolidaysToggle)
+        }
+        Text(
+            text = "Когда включено — праздники всегда выходные, даже по сменному графику. Переносы и рабочие праздники добавляйте в списке ниже.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // Встроенные праздники: чекбокс включает/отключает
+        Text("Встроенные праздники", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        val builtIn = remember(today) {
+            (fixedHolidayDates(today.year).toList() + fixedHolidayDates(today.year + 1).toList())
+                .distinctBy { it.second }
+        }
+        builtIn.forEach { (date, name) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "(Напр. ${date.format(DateTimeFormatter.ofPattern("d MMM. yyyy", ruLocale))})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Checkbox(
+                    checked = name !in disabledNames,
+                    onCheckedChange = { on ->
+                        val newSet = if (on) disabledNames - name else disabledNames + name
+                        onSetSetting("holidays_disabled", newSet.joinToString(","))
+                    }
+                )
+            }
+        }
+
+        // Свои праздники
+        Text("Свои праздники", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        val sortedHolidays = remember(customHolidays) { customHolidays.keys.sorted() }
+        sortedHolidays.forEach { date ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))} — ${customHolidays[date]}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { onDeleteHoliday(date) }) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Удалить праздник",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        OutlinedButton(onClick = { showAddHoliday = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("+ Добавить праздник")
+        }
+    }
+
+    if (showAddHoliday) {
+        HolidayAddDialog(onAdd = onAddHoliday, onDismiss = { showAddHoliday = false })
+    }
+}
+
+// ---------- Оформление ----------
+
+@Composable
+private fun AppearanceScreen(
+    themeMode: ThemeMode,
+    holidayColor: String,
+    onThemeChange: (ThemeMode) -> Unit,
+    onSetHolidayColor: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            }
+            Text(
+                text = "Оформление",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Тема", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            ThemeOptionRow("Светлая", themeMode == ThemeMode.LIGHT) { onThemeChange(ThemeMode.LIGHT) }
+            ThemeOptionRow("Тёмная", themeMode == ThemeMode.DARK) { onThemeChange(ThemeMode.DARK) }
+            ThemeOptionRow("Как в системе", themeMode == ThemeMode.SYSTEM) { onThemeChange(ThemeMode.SYSTEM) }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Цвет праздников", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            listOf(
+                "blue" to "Голубой", "orange" to "Оранжевый",
+                "green" to "Зелёный", "purple" to "Фиолетовый"
+            ).forEach { (key, label) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSetHolidayColor(key) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = holidayColor == key, onClick = { onSetHolidayColor(key) })
+                    Text(label, modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+        }
+    }
+}
+
+// ---------- Отчеты ----------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReportsScreen(
+    resolve: (LocalDate) -> DayInfo,
+    templates: List<ShiftTemplateEntity>,
+    appSettings: Map<String, String>,
+    onSetSetting: (String, String) -> Unit,
+    onBack: () -> Unit
+) {
+    var from by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1)) }
+    var to by remember { mutableStateOf(LocalDate.now()) }
+    var showIncomeSettings by remember { mutableStateOf(false) }
+    var showHoursSettings by remember { mutableStateOf(false) }
+
+    val incomeShifts = parseShiftSet(appSettings["income_shifts"], "WORK")
+    val hoursShifts = parseShiftSet(appSettings["hours_shifts"], "WORK")
+    val payType = appSettings["income_type"] ?: "hourly"
+    val rate = appSettings["income_rate"]?.toDoubleOrNull() ?: 0.0
+    val currency = appSettings["currency"] ?: "₽"
+    val hoursFormat = appSettings["hours_format"] ?: "hm"
+
+    val perKind = remember(from, to, resolve, templates) {
+        val map = linkedMapOf<String, Double>()
+        var d = from
+        while (!d.isAfter(to)) {
+            val info = resolve(d)
+            val h = hoursForDay(info.kind, info.schedule, templates)
+            if (h != null) map[info.kind.name] = (map[info.kind.name] ?: 0.0) + h
+            d = d.plusDays(1)
+        }
+        map
+    }
+    val hoursTotal = perKind.filterKeys { it in hoursShifts }.values.sum()
+    val incomeHours = perKind.filterKeys { it in incomeShifts }.values.sum()
+    val income = if (payType == "hourly") incomeHours * rate else rate
+    val incomeText = String.format(Locale("ru"), "%,.2f", income)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            }
+            Text(
+                text = "Отчеты",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DateField("С", from, modifier = Modifier.weight(1f)) { from = it }
+            DateField("По", to, modifier = Modifier.weight(1f)) { to = it }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Доходы", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                if (payType == "hourly") {
+                    Text("Почасовая оплата · ${formatHours(incomeHours, hoursFormat)}")
+                    Text("$incomeText $currency", fontWeight = FontWeight.Bold)
+                } else {
+                    Text("Ежемесячная оплата")
+                    Text("$incomeText $currency", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { showIncomeSettings = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Настройки доходов") }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Кол-во часов в смене", style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                val counted = perKind.filterKeys { it in hoursShifts }
+                if (counted.isEmpty()) {
+                    Text("Нет смен за период", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                counted.forEach { (k, h) ->
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text(KIND_LABELS[k] ?: k, modifier = Modifier.weight(1f))
+                        Text(formatHours(h, hoursFormat))
+                    }
+                }
+                if (counted.isNotEmpty()) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text("Всего", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(formatHours(hoursTotal, hoursFormat), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = { showHoursSettings = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Настройки часов") }
+            }
+        }
+    }
+
+    if (showIncomeSettings) {
+        IncomeSettingsSheet(appSettings, onSetSetting) { showIncomeSettings = false }
+    }
+    if (showHoursSettings) {
+        HoursSettingsSheet(appSettings, onSetSetting) { showHoursSettings = false }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun IncomeSettingsSheet(
+    appSettings: Map<String, String>,
+    onSetSetting: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val incomeShifts = parseShiftSet(appSettings["income_shifts"], "WORK")
+    var payType by remember { mutableStateOf(appSettings["income_type"] ?: "hourly") }
+    var rate by remember { mutableStateOf(appSettings["income_rate"] ?: "") }
+    var hoursFormat by remember { mutableStateOf(appSettings["hours_format"] ?: "hm") }
+    var currency by remember { mutableStateOf(appSettings["currency"] ?: "₽") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Настройки доходов", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            Text("Считать в доходах", style = MaterialTheme.typography.bodyLarge)
+            KIND_LABELS.forEach { (k, label) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = k in incomeShifts,
+                        onCheckedChange = { on ->
+                            val s = if (on) incomeShifts + k else incomeShifts - k
+                            onSetSetting("income_shifts", s.joinToString(","))
+                        }
+                    )
+                    Text(label)
+                }
+            }
+
+            Text("Формат выплат", style = MaterialTheme.typography.bodyLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = payType == "hourly", onClick = { payType = "hourly" })
+                Text("Почасовая", modifier = Modifier.padding(start = 4.dp).padding(end = 16.dp))
+                RadioButton(selected = payType == "monthly", onClick = { payType = "monthly" })
+                Text("Ежемесячно", modifier = Modifier.padding(start = 4.dp))
+            }
+
+            OutlinedTextField(
+                value = rate,
+                onValueChange = { rate = it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' } },
+                label = { Text(if (payType == "hourly") "Оплата за час" else "Оплата за месяц") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text("Формат часов", style = MaterialTheme.typography.bodyLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = hoursFormat == "hm", onClick = { hoursFormat = "hm" })
+                Text("Часы и минуты", modifier = Modifier.padding(start = 4.dp).padding(end = 16.dp))
+                RadioButton(selected = hoursFormat == "dot", onClick = { hoursFormat = "dot" })
+                Text("Через точку", modifier = Modifier.padding(start = 4.dp))
+            }
+
+            OutlinedTextField(
+                value = currency,
+                onValueChange = { currency = it.take(3) },
+                label = { Text("Символ валюты") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = {
+                    onSetSetting("income_type", payType)
+                    onSetSetting("income_rate", rate.replace(',', '.'))
+                    onSetSetting("hours_format", hoursFormat)
+                    onSetSetting("currency", currency)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Сохранить") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HoursSettingsSheet(
+    appSettings: Map<String, String>,
+    onSetSetting: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val hoursShifts = parseShiftSet(appSettings["hours_shifts"], "WORK")
+    var hoursFormat by remember { mutableStateOf(appSettings["hours_format"] ?: "hm") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Кол-во часов в смене", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            Text("Считать часы", style = MaterialTheme.typography.bodyLarge)
+            KIND_LABELS.forEach { (k, label) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = k in hoursShifts,
+                        onCheckedChange = { on ->
+                            val s = if (on) hoursShifts + k else hoursShifts - k
+                            onSetSetting("hours_shifts", s.joinToString(","))
+                        }
+                    )
+                    Text(label)
+                }
+            }
+
+            Text("Формат часов", style = MaterialTheme.typography.bodyLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = hoursFormat == "hm", onClick = { hoursFormat = "hm" })
+                Text("Часы и минуты", modifier = Modifier.padding(start = 4.dp).padding(end = 16.dp))
+                RadioButton(selected = hoursFormat == "dot", onClick = { hoursFormat = "dot" })
+                Text("Через точку", modifier = Modifier.padding(start = 4.dp))
+            }
+
+            Button(
+                onClick = {
+                    onSetSetting("hours_format", hoursFormat)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Сохранить") }
+        }
+    }
+}
+
+
+// ---------- Шаблоны ----------
+
+@Composable
+private fun TemplatesScreen(
+    templates: List<ShiftTemplateEntity>,
+    onAdd: (String, String, String, Boolean, LocalTime?, LocalTime?) -> Unit,
+    onDelete: (ShiftTemplateEntity) -> Unit,
+    onBack: () -> Unit
+) {
+    var showAdd by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            }
+            Text(
+                text = "Шаблоны",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                templates.forEach { t ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(t.emoji, fontSize = 24.sp, modifier = Modifier.padding(end = 12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(t.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (t.allDay) "Весь день"
+                                else "${t.startTime ?: "—"}–${t.endTime ?: "—"} · ${KIND_LABELS[t.status] ?: t.status}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { onDelete(t) }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Удалить шаблон",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                Button(onClick = { showAdd = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("+ Добавить смену")
+                }
+            }
+        }
+    }
+
+    if (showAdd) {
+        TemplateEditSheet(onAdd = onAdd, onDismiss = { showAdd = false })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TemplateEditSheet(
+    onAdd: (String, String, String, Boolean, LocalTime?, LocalTime?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var status by remember { mutableStateOf("WORK") }
+    var name by remember { mutableStateOf("") }
+    var emoji by remember { mutableStateOf("") }
+    var allDay by remember { mutableStateOf(false) }
+    var start by remember { mutableStateOf(LocalTime.of(9, 0)) }
+    var end by remember { mutableStateOf(LocalTime.of(18, 0)) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Новая смена", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            OutlinedTextField(
+                value = name, onValueChange = { name = it },
+                label = { Text("Название") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = emoji, onValueChange = { emoji = it.take(2) },
+                label = { Text("Значок (эмодзи)") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()
+            )
+
+            Text("Тип дня", style = MaterialTheme.typography.bodyLarge)
+            KIND_LABELS.forEach { (k, label) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { status = k }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = status == k, onClick = { status = k })
+                    Text("${KIND_EMOJI[k]} $label", modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+
+            SwitchRow("Весь день", allDay) { allDay = it }
+            if (!allDay) {
+                TimeStepperRow("Начало", start) { start = it }
+                TimeStepperRow("Конец", end) { end = it }
+            }
+
+            Button(
+                onClick = {
+                    onAdd(status, name, emoji, allDay, start, end)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Сохранить") }
+        }
+    }
+}
+
+
+// ---------- Создание графика ----------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScheduleEditSheet(
+    onSave: (String, Int, Int, Boolean, LocalDate, Boolean, LocalTime, LocalTime) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var preset by remember { mutableIntStateOf(0) } // 0 — 5/2, 1 — 6/1, 2 — сменный
+    var name by remember { mutableStateOf("") }
+    var workDays by remember { mutableIntStateOf(2) }
+    var restDays by remember { mutableIntStateOf(2) }
+    var useTime by remember { mutableStateOf(true) }
+    var workStart by remember { mutableStateOf(LocalTime.of(9, 0)) }
+    var workEnd by remember { mutableStateOf(LocalTime.of(18, 0)) }
+    var startDate by remember { mutableStateOf(LocalDate.now()) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Новый график",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Название (необязательно)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+
+            Text("Тип графика", style = MaterialTheme.typography.bodyLarge)
+            ThemeOptionRow("5/2 — с понедельника по пятницу", preset == 0) { preset = 0 }
+            ThemeOptionRow("6/1 — с понедельника по субботу", preset == 1) { preset = 1 }
+            ThemeOptionRow("Сменный: N рабочих, M выходных подряд", preset == 2) { preset = 2 }
+
+            if (preset == 2) {
+                NumberStepperRow("Рабочих подряд", workDays, 1..30) { workDays = it }
+                NumberStepperRow("Выходных подряд", restDays, 1..30) { restDays = it }
+            }
+
+            DateField("Действует с", startDate) { startDate = it }
+
+            SwitchRow("Указывать время работы", useTime) { useTime = it }
+            if (useTime) {
+                TimeStepperRow("Начало работы", workStart) { workStart = it }
+                TimeStepperRow("Конец работы", workEnd) { workEnd = it }
+            }
+
+            Button(
+                onClick = {
+                    val (wd, rd, weekly) = when (preset) {
+                        0 -> Triple(5, 2, true)
+                        1 -> Triple(6, 1, true)
+                        else -> Triple(workDays, restDays, false)
+                    }
+                    onSave(name, wd, rd, weekly, startDate, useTime, workStart, workEnd)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Сохранить график") }
+        }
+    }
+}
+
+// ---------- Диалог добавления праздника ----------
+
+@Composable
+private fun HolidayAddDialog(
+    onAdd: (LocalDate, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf(LocalDate.now()) }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Новый праздник") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Название") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                DateField("Дата", date) { date = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onAdd(date, name)
+                onDismiss()
+            }) { Text("Добавить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
+}
+
+// ---------- Служебные компоненты ----------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DateField(label: String, date: LocalDate, modifier: Modifier = Modifier, onPick: (LocalDate) -> Unit) {
+    var show by remember { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = { show = true },
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Text("$label: ${date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))}")
+    }
+    if (show) {
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = date
+                .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { show = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { ms ->
+                        onPick(Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate())
+                    }
+                    show = false
+                }) { Text("ОК") }
+            },
+            dismissButton = {
+                TextButton(onClick = { show = false }) { Text("Отмена") }
+            }
+        ) {
+            DatePicker(state = state)
+        }
+    }
+}
+
+@Composable
+private fun TimeStepperRow(label: String, time: LocalTime, onChange: (LocalTime) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        IconButton(onClick = { onChange(time.minusMinutes(30)) }) { Text("−", fontSize = 20.sp) }
+        Text(
+            text = time.toString().take(5),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        IconButton(onClick = { onChange(time.plusMinutes(30)) }) { Text("+", fontSize = 20.sp) }
+    }
+}
+
+@Composable
+private fun NumberStepperRow(label: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        TextButton(onClick = { onChange(value - 1) }, enabled = value > range.first) {
+            Text("−", fontSize = 20.sp)
+        }
+        Text(
+            text = value.toString(),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        TextButton(onClick = { onChange(value + 1) }, enabled = value < range.last) {
+            Text("+", fontSize = 20.sp)
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun ThemeOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(text = label, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+private fun formatTime(raw: String, is24h: Boolean): String {
+    val parts = raw.split(":")
+    val h = parts[0].toInt(); val m = parts.getOrNull(1)?.toInt() ?: 0
+    return if (is24h) String.format(Locale.US, "%02d:%02d", h, m)
+    else {
+        val ampm = if (h < 12) "AM" else "PM"
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        String.format(Locale.US, "%d:%02d %s", h12, m, ampm)
+    }
+}
+

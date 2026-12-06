@@ -1,0 +1,17 @@
+plugins {
+    alias(libs.plugins.myapps.android.application)
+    alias(libs.plugins.ksp)
+}
+
+android {
+    namespace = "com.slowhate.workcalendar"
+    defaultConfig {
+        applicationId = "com.slowhate.workcalendar"
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
+}
