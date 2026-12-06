@@ -102,7 +102,10 @@ object WorkWidgetUpdater {
             icon = "📌"
         } else {
             when (info.kind) {
-                DayKind.WORK -> { status = "Работа"; icon = "☀️" }
+                DayKind.WORK -> {
+                    status = if (info.isHoliday) "Работа · ${info.holidayName}" else "Работа"
+                    icon = "☀️"
+                }
                 DayKind.EXTRA_WORK -> { status = "Отработка"; icon = "🕐" }
                 DayKind.VACATION -> { status = "Отпуск"; icon = "🌴" }
                 DayKind.SICK -> { status = "Больничный"; icon = "🚑" }

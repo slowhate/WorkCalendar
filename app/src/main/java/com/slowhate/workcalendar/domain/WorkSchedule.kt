@@ -53,21 +53,25 @@ fun resolveDay(
     val name = customHolidays[date]
 
     // 1. Ручные отметки сильнее всего
+    // 1. Ручные отметки сильнее всего
     when (overrides[date]) {
-        "VACATION" -> return DayInfo(DayKind.VACATION, schedule, false, name)
-        "EXTRA_WORK" -> return DayInfo(DayKind.EXTRA_WORK, schedule, false, name)
-        "WORK" -> return DayInfo(DayKind.WORK, schedule, false, name)
-        "SICK" -> return DayInfo(DayKind.SICK, schedule, false, name)
-        "TRAINING" -> return DayInfo(DayKind.TRAINING, schedule, false, name)
+        "VACATION" -> return DayInfo(DayKind.VACATION, schedule, name != null, name)
+        "EXTRA_WORK" -> return DayInfo(DayKind.EXTRA_WORK, schedule, name != null, name)
+        "WORK" -> return DayInfo(DayKind.WORK, schedule, name != null, name)
+        "SICK" -> return DayInfo(DayKind.SICK, schedule, name != null, name)
+        "TRAINING" -> return DayInfo(DayKind.TRAINING, schedule, name != null, name)
     }
 
     // 2. Праздники: если настройка включена — всегда выходные
-    if (holidaysAreDaysOff && name != null) {
+    val isHoliday = name != null
+    if (holidaysAreDaysOff && isHoliday) {
         return DayInfo(DayKind.HOLIDAY, schedule, true, name)
     }
 
     // 3. График. Нет графика — день считается выходным
-    if (schedule == null) return DayInfo(DayKind.REST, null, false, name)
+    if (schedule == null) {
+        return DayInfo(if (isHoliday) DayKind.HOLIDAY else DayKind.REST, null, isHoliday, name)
+    }
 
     val isWork = if (schedule.isWeekly) {
         // Пн = 0; 5/2 значит пн–пт рабочие, сб–вс выходные
@@ -77,7 +81,13 @@ fun resolveDay(
         Math.floorMod(diff, schedule.workDays + schedule.restDays) < schedule.workDays
     }
 
-    return DayInfo(if (isWork) DayKind.WORK else DayKind.REST, schedule, false, name)
+    return if (isWork) {
+        // Рабочий праздник: обычная работа, но праздник не теряется
+        DayInfo(DayKind.WORK, schedule, isHoliday, name)
+    } else {
+        // Праздник в нерабочий день остаётся праздником
+        DayInfo(if (isHoliday) DayKind.HOLIDAY else DayKind.REST, schedule, isHoliday, name)
+    }
 }
 
 // Сколько дней до следующего дня нужного типа (считая со следующего дня после date)

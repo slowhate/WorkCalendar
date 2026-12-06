@@ -699,9 +699,11 @@ private fun MonthBlock(
                         ) {
                             if (day != null) {
                                 val date = month.atDay(day)
+                                val info = resolve(date)
                                 DayCell(
                                     dayNumber = day,
-                                    kind = resolve(date).kind,
+                                    kind = info.kind,
+                                    isHoliday = info.holidayName != null,
                                     eventLabel = events[date]?.firstOrNull()?.title,
                                     isNoted = !notes[date].isNullOrBlank(),
                                     isToday = date == today,
@@ -726,6 +728,7 @@ private fun MonthBlock(
 private fun DayCell(
     dayNumber: Int,
     kind: DayKind,
+    isHoliday: Boolean,
     eventLabel: String?,
     isNoted: Boolean,
     isToday: Boolean,
@@ -773,7 +776,7 @@ private fun DayCell(
         Text(
             text = dayNumber.toString(),
             style = MaterialTheme.typography.labelMedium,
-            color = if (kind == DayKind.HOLIDAY) holidayNumberColor else colors.onSurface,
+            color = if (isHoliday) holidayNumberColor else colors.onSurface,
             fontWeight = if (chip != null || isToday) FontWeight.Bold else FontWeight.Normal,
             modifier = Modifier.padding(bottom = 4.dp)
         )
