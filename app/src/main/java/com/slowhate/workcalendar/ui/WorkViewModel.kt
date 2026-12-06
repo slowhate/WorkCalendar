@@ -3,6 +3,7 @@ package com.slowhate.workcalendar.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.slowhate.workcalendar.data.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -10,6 +11,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
+import org.json.JSONObject
+import org.json.JSONArray
+import myapps.sync.WifiSync
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 enum class ThemeMode { LIGHT, DARK, SYSTEM }
 
@@ -20,7 +27,8 @@ class WorkViewModel(
     private val holidayDao: HolidayDao,
     private val eventDao: EventDao,
     private val settingsDao: SettingsDao,
-    private val templateDao: ShiftTemplateDao
+    private val templateDao: ShiftTemplateDao,
+    initialTheme: ThemeMode = ThemeMode.SYSTEM
 ) : ViewModel() {
 
     init {
@@ -39,6 +47,16 @@ class WorkViewModel(
             }
         }
     }
+
+    val themeMode: StateFlow<ThemeMode> = settingsDao.getSetting("theme_mode")
+        .map {
+            when (it) {
+                "LIGHT" -> ThemeMode.LIGHT
+                "DARK" -> ThemeMode.DARK
+                else -> ThemeMode.SYSTEM
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialTheme)
 
     val schedules: StateFlow<List<ScheduleEntity>> = scheduleDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -59,16 +77,6 @@ class WorkViewModel(
         .map { it?.toBoolean() ?: true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
-    val themeMode: StateFlow<ThemeMode> = settingsDao.getSetting("theme_mode")
-        .map {
-            when (it) {
-                "LIGHT" -> ThemeMode.LIGHT
-                "DARK" -> ThemeMode.DARK
-                else -> ThemeMode.SYSTEM
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ThemeMode.SYSTEM)
-
     val events: StateFlow<Map<LocalDate, List<EventEntity>>> = eventDao.observeAll()
         .map { list -> list.groupBy { it.date } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
@@ -84,20 +92,9 @@ class WorkViewModel(
         settingsDao.setSetting(SettingEntity(key, value))
     }
 
-    fun addTemplate(
-        status: String, name: String, emoji: String,
-        allDay: Boolean, start: LocalTime?, end: LocalTime?
-    ) = viewModelScope.launch {
-        templateDao.insert(
-            ShiftTemplateEntity(
-                status = status,
-                name = name.ifBlank { "Смена" },
-                emoji = emoji.ifBlank { "🕒" },
-                allDay = allDay,
-                startTime = if (allDay) null else start?.toString()?.take(5),
-                endTime = if (allDay) null else end?.toString()?.take(5)
-            )
-        )
+    fun saveTemplate(template: ShiftTemplateEntity) = viewModelScope.launch {
+        if (template.id == 0L) templateDao.insert(template)
+        else templateDao.update(template)
     }
 
     fun deleteTemplate(template: ShiftTemplateEntity) = viewModelScope.launch {
@@ -128,22 +125,9 @@ class WorkViewModel(
         if (text.isBlank()) noteDao.deleteByDate(date) else noteDao.insert(NoteEntity(date, text))
     }
 
-    fun addSchedule(
-        name: String, workDays: Int, restDays: Int, isWeekly: Boolean,
-        startDate: LocalDate, useTime: Boolean, workStart: LocalTime, workEnd: LocalTime
-    ) = viewModelScope.launch {
-        scheduleDao.insert(
-            ScheduleEntity(
-                name = name.ifBlank { defaultName(workDays, restDays, isWeekly) },
-                workDays = workDays,
-                restDays = restDays,
-                isWeekly = isWeekly,
-                startDate = startDate,
-                useTime = useTime,
-                workStart = workStart.toString().take(5),
-                workEnd = workEnd.toString().take(5)
-            )
-        )
+    fun saveSchedule(schedule: ScheduleEntity) = viewModelScope.launch {
+        if (schedule.id == 0L) scheduleDao.insert(schedule)
+        else scheduleDao.update(schedule)
     }
 
     fun deleteSchedule(schedule: ScheduleEntity) = viewModelScope.launch {
@@ -168,4 +152,204 @@ class WorkViewModel(
 
     private fun defaultName(workDays: Int, restDays: Int, isWeekly: Boolean) =
         if (isWeekly) "Недельный $workDays/$restDays" else "Сменный $workDays/$restDays"
+
+    // ----- Синхронизация: состояние -----
+    private val _syncServerActive = MutableStateFlow(false)
+    val syncServerActive = _syncServerActive.asStateFlow()
+
+    private val _syncStatus = MutableStateFlow<String?>(null)
+    val syncStatus = _syncStatus.asStateFlow()
+
+    private val _importStatus = MutableStateFlow<String?>(null)
+    val importStatus = _importStatus.asStateFlow()
+
+    fun setSyncPin(pin: String) = setSettingRaw("sync_pin", pin)
+
+    fun startSyncServer(pin: String) {
+        if (pin.isBlank()) { _syncStatus.value = "Сначала задайте PIN"; return }
+        val ip = WifiSync.localIp()
+        if (ip == null) { _syncStatus.value = "Нет Wi-Fi подключения"; return }
+        _syncServerActive.value = true
+        _syncStatus.value = "Ждём подключение. Ваш IP: $ip"
+        viewModelScope.launch {
+            try {
+                WifiSync.serve(pin) { buildExportJson() }
+            } catch (e: Exception) {
+                _syncStatus.value = "Сервер остановлен: ${e.message}"
+            }
+            _syncServerActive.value = false
+        }
+    }
+
+    fun stopSyncServer() {
+        WifiSync.stopServer()
+        _syncServerActive.value = false
+        _syncStatus.value = null
+    }
+
+    fun receiveSync(ip: String, pin: String) {
+        val cleanIp = ip.trim().substringBefore(":")
+        if (cleanIp.isBlank()) { _syncStatus.value = "Введите IP источника"; return }
+        viewModelScope.launch {
+            _syncStatus.value = "Подключаемся к $cleanIp..."
+            WifiSync.fetch(cleanIp, pin).fold(
+                onSuccess = { json -> _syncStatus.value = runImport(json) },
+                onFailure = { _syncStatus.value = "Ошибка: ${it.message}" }
+            )
+        }
+    }
+
+    fun exportJson(): String = buildExportJson()
+
+    // Файловый импорт: результат попадает в importStatus
+    fun importJson(json: String) {
+        viewModelScope.launch {
+            _importStatus.value = runImport(json)
+        }
+    }
+
+    private suspend fun runImport(json: String): String = try {
+        applyImportJson(json)
+        "Импорт выполнен"
+    } catch (e: Exception) {
+        "Ошибка импорта: ${e.message}"
+    }
+
+    private fun buildExportJson(): String {
+        val root = JSONObject()
+        root.put("version", 1)
+
+        root.put("schedules", JSONArray().apply {
+            schedules.value.forEach { s -> put(JSONObject().apply {
+                put("name", s.name); put("workDays", s.workDays)
+                put("restDays", s.restDays); put("isWeekly", s.isWeekly)
+                put("startDate", s.startDate.toString()); put("useTime", s.useTime)
+                put("workStart", s.workStart); put("workEnd", s.workEnd)
+            }) }
+        })
+        root.put("overrides", JSONArray().apply {
+            overrides.value.forEach { (d, v) ->
+                put(JSONObject().put("date", d.toString()).put("value", v))
+            }
+        })
+        root.put("notes", JSONArray().apply {
+            notes.value.forEach { (d, v) ->
+                put(JSONObject().put("date", d.toString()).put("text", v))
+            }
+        })
+        root.put("holidays", JSONArray().apply {
+            holidays.value.forEach { (d, v) ->
+                put(JSONObject().put("date", d.toString()).put("name", v))
+            }
+        })
+        root.put("events", JSONArray().apply {
+            events.value.forEach { (d, list) ->
+                list.forEach { e ->
+                    put(JSONObject().apply {
+                        put("date", d.toString()); put("title", e.title)
+                        put("time", e.time ?: "")
+                    })
+                }
+            }
+        })
+        root.put("templates", JSONArray().apply {
+            templates.value.forEach { t -> put(JSONObject().apply {
+                put("status", t.status); put("name", t.name); put("emoji", t.emoji)
+                put("allDay", t.allDay); put("startTime", t.startTime ?: "")
+                put("endTime", t.endTime ?: "")
+            }) }
+        })
+        root.put("settings", JSONObject().apply {
+            appSettings.value.forEach { (k, v) -> put(k, v) }
+        })
+        return root.toString()
+    }
+
+    private suspend fun applyImportJson(json: String) = withContext(Dispatchers.IO) {
+        val root = JSONObject(json)
+
+        // Полная замена: сначала очищаем, потом вставляем пришедшее
+        scheduleDao.deleteAll()
+        root.getJSONArray("schedules").let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                scheduleDao.insert(ScheduleEntity(
+                    name = o.getString("name"),
+                    workDays = o.getInt("workDays"),
+                    restDays = o.getInt("restDays"),
+                    isWeekly = o.getBoolean("isWeekly"),
+                    startDate = LocalDate.parse(o.getString("startDate")),
+                    useTime = o.getBoolean("useTime"),
+                    workStart = o.getString("workStart"),
+                    workEnd = o.getString("workEnd")
+                ))
+            }
+        }
+
+        overrideDao.deleteAll()
+        root.getJSONArray("overrides").let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                overrideDao.insert(DayOverrideEntity(
+                    date = LocalDate.parse(o.getString("date")),
+                    status = o.getString("value")
+                ))
+            }
+        }
+
+        noteDao.deleteAll()
+        root.getJSONArray("notes").let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                noteDao.insert(NoteEntity(
+                    date = LocalDate.parse(o.getString("date")),
+                    text = o.getString("text")
+                ))
+            }
+        }
+
+        holidayDao.deleteAll()
+        root.getJSONArray("holidays").let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                holidayDao.insert(HolidayEntity(
+                    date = LocalDate.parse(o.getString("date")),
+                    name = o.getString("name")
+                ))
+            }
+        }
+
+        eventDao.deleteAll()
+        root.getJSONArray("events").let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val time = o.getString("time")
+                eventDao.insert(EventEntity(
+                    date = LocalDate.parse(o.getString("date")),
+                    title = o.getString("title"),
+                    time = time.ifBlank { null }
+                ))
+            }
+        }
+
+        templateDao.deleteAll()
+        root.getJSONArray("templates").let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                templateDao.insert(ShiftTemplateEntity(
+                    status = o.getString("status"),
+                    name = o.getString("name"),
+                    emoji = o.getString("emoji"),
+                    allDay = o.getBoolean("allDay"),
+                    startTime = o.getString("startTime").ifBlank { null },
+                    endTime = o.getString("endTime").ifBlank { null }
+                ))
+            }
+        }
+
+        // Настройки не очищаем — накладываем поверх (ключи без значений сохранят дефолты)
+        root.getJSONObject("settings").let { obj ->
+            obj.keys().forEach { key -> setSettingRaw(key, obj.getString(key)) }
+        }
+    }
 }

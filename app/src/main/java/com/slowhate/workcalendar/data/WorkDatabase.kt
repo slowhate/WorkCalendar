@@ -60,6 +60,10 @@ interface ScheduleDao {
     suspend fun insert(schedule: ScheduleEntity): Long
     @Delete
     suspend fun delete(schedule: ScheduleEntity)
+    @Update
+    suspend fun update(schedule: ScheduleEntity)
+    @Query("DELETE FROM schedules")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -70,6 +74,8 @@ interface DayOverrideDao {
     suspend fun insert(override: DayOverrideEntity)
     @Query("DELETE FROM day_overrides WHERE date = :date")
     suspend fun deleteByDate(date: LocalDate)
+    @Query("DELETE FROM day_overrides")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -80,6 +86,8 @@ interface HolidayDao {
     suspend fun insert(holiday: HolidayEntity)
     @Query("DELETE FROM holidays WHERE date = :date")
     suspend fun deleteByDate(date: LocalDate)
+    @Query("DELETE FROM holidays")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -90,6 +98,8 @@ interface NoteDao {
     suspend fun insert(note: NoteEntity)
     @Query("DELETE FROM notes WHERE date = :date")
     suspend fun deleteByDate(date: LocalDate)
+    @Query("DELETE FROM notes")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -159,6 +169,8 @@ interface EventDao {
     suspend fun insert(event: EventEntity): Long
     @Delete
     suspend fun delete(event: EventEntity)
+    @Query("DELETE FROM events")
+    suspend fun deleteAll()
 }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -191,6 +203,10 @@ interface ShiftTemplateDao {
     suspend fun insert(template: ShiftTemplateEntity)
     @Delete
     suspend fun delete(template: ShiftTemplateEntity)
+    @Update
+    suspend fun update(template: ShiftTemplateEntity)
+    @Query("DELETE FROM shift_templates")
+    suspend fun deleteAll()
 }
 
 val MIGRATION_2_3 = object : Migration(2, 3) {
