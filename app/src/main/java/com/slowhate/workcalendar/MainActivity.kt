@@ -1521,24 +1521,39 @@ private fun ReportsScreen(
     val incomeShifts = parseShiftSet(appSettings["income_shifts"], "WORK")
     val hoursShifts = parseShiftSet(appSettings["hours_shifts"], "WORK")
     val payType = appSettings["income_type"] ?: "hourly"
-    val rate = appSettings["income_rate"]?.toDoubleOrNull() ?: 0.0
+    val rate = if (payType == "hourly")
+        appSettings["rate_hourly"]?.toDoubleOrNull() ?: 0.0
+    else
+        appSettings["rate_monthly"]?.toDoubleOrNull() ?: 0.0
     val currency = appSettings["currency"] ?: "₽"
     val hoursFormat = appSettings["hours_format"] ?: "hm"
+    val holidayRate = appSettings["holiday_rate"]?.toDoubleOrNull() ?: 0.0
 
-    val perKind = remember(from, to, resolve, templates) {
+    val (perKind, holidayHours) = remember(from, to, resolve, templates, incomeShifts) {
         val map = linkedMapOf<String, Double>()
+        var holH = 0.0
         var d = from
         while (!d.isAfter(to)) {
             val info = resolve(d)
             val h = hoursForDay(info.kind, info.schedule, templates)
-            if (h != null) map[info.kind.name] = (map[info.kind.name] ?: 0.0) + h
+            if (h != null) {
+                map[info.kind.name] = (map[info.kind.name] ?: 0.0) + h
+                if (info.holidayName != null && info.kind.name in incomeShifts) holH += h
+            }
             d = d.plusDays(1)
         }
-        map
+        map to holH
     }
     val hoursTotal = perKind.filterKeys { it in hoursShifts }.values.sum()
     val incomeHours = perKind.filterKeys { it in incomeShifts }.values.sum()
-    val income = if (payType == "hourly") incomeHours * rate else rate
+    val income = if (payType == "hourly") {
+        if (holidayRate > 0)
+            (incomeHours - holidayHours) * rate + holidayHours * holidayRate
+        else incomeHours * rate
+    } else {
+        // При ежемесячной оплате праздничные часы идут доплатой сверху
+        rate + if (holidayRate > 0) holidayHours * holidayRate else 0.0
+    }
     val incomeText = String.format(Locale("ru"), "%,.2f", income)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1585,6 +1600,13 @@ private fun ReportsScreen(
                     )
                     if (payType == "hourly") {
                         Text("Почасовая оплата · ${formatHours(incomeHours, hoursFormat)}")
+                        if (holidayRate > 0 && holidayHours > 0) {
+                            Text(
+                                "в т.ч. праздники: ${formatHours(holidayHours, hoursFormat)} × $holidayRate",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text("$incomeText $currency", fontWeight = FontWeight.Bold)
                     } else {
                         Text("Ежемесячная оплата")
@@ -1695,6 +1717,12 @@ private fun IncomeSettingsPanel(
 ) {
     val incomeShifts = parseShiftSet(appSettings["income_shifts"], "WORK")
     var payType by remember { mutableStateOf(appSettings["income_type"] ?: "hourly") }
+    var hourlyRate by remember {
+        mutableStateOf(appSettings["rate_hourly"] ?: appSettings["income_rate"] ?: "")
+    }
+    var monthlyRate by remember { mutableStateOf(appSettings["rate_monthly"] ?: "") }
+    var holidayRate by remember { mutableStateOf(appSettings["holiday_rate"] ?: "") }
+
     var rate by remember { mutableStateOf(appSettings["income_rate"] ?: "") }
     var hoursFormat by remember { mutableStateOf(appSettings["hours_format"] ?: "hm") }
     var currency by remember { mutableStateOf(appSettings["currency"] ?: "₽") }
@@ -1752,12 +1780,25 @@ private fun IncomeSettingsPanel(
             }
 
             OutlinedTextField(
-                value = rate,
-                onValueChange = { rate = it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' } },
+                value = if (payType == "hourly") hourlyRate else monthlyRate,
+                onValueChange = { v ->
+                    val clean = v.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' }
+                    if (payType == "hourly") hourlyRate = clean else monthlyRate = clean
+                },
                 label = { Text(if (payType == "hourly") "Оплата за час" else "Оплата за месяц") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (payType == "hourly") {
+                OutlinedTextField(
+                    value = holidayRate,
+                    onValueChange = { holidayRate = it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' } },
+                    label = { Text("Оплата в праздники") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             Text("Формат часов", style = MaterialTheme.typography.bodyLarge)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1778,7 +1819,9 @@ private fun IncomeSettingsPanel(
             Button(
                 onClick = {
                     onSetSetting("income_type", payType)
-                    onSetSetting("income_rate", rate.replace(',', '.'))
+                    onSetSetting("rate_hourly", hourlyRate.replace(',', '.'))
+                    onSetSetting("rate_monthly", monthlyRate.replace(',', '.'))
+                    onSetSetting("holiday_rate", holidayRate.replace(',', '.'))
                     onSetSetting("hours_format", hoursFormat)
                     onSetSetting("currency", currency)
                     onDismiss()
