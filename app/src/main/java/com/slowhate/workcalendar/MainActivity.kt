@@ -109,6 +109,7 @@ import kotlin.math.roundToInt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -221,8 +222,8 @@ fun MainApp(
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var showSettings by remember { mutableStateOf(false) }
     var showDaySheet by remember { mutableStateOf(false) }
-    var showAssignSheet by remember { mutableStateOf(false) }
     var isEditMode by remember { mutableStateOf(false) }
+    var editStatus by remember { mutableStateOf<String?>(null) }
     var scrollToTodayTick by remember { mutableStateOf(0) }
     var settingsSection by remember { mutableStateOf<String?>(null) }
     var lastSection by remember { mutableStateOf<String?>(null) }
@@ -302,42 +303,68 @@ fun MainApp(
                 notes = notes,
                 scrollToTodayTick = scrollToTodayTick,
                 onDayClick = { date ->
-                    selectedDate = date
-                    if (isEditMode) showAssignSheet = true else showDaySheet = true
+                    if (isEditMode) {
+                        when (editStatus) {
+                            "CLEAR" -> viewModel.clearOverride(date)
+                            null -> { /* метка не выбрана — ничего не делаем */ }
+                            else -> viewModel.toggleOverride(date, editStatus!!)
+                        }
+                    } else {
+                        selectedDate = date
+                        showDaySheet = true
+                    }
                 },
                 modifier = Modifier.weight(1f),
                 events = events,
                 firstDayOfWeek = weekStart,
                 holidayColor = holidayColor,
-                )
+            )
         }
 
-        // Кнопки снизу справа
+        // Нижний блок: панель меток в режиме редактирования + кнопки
         Column(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
+                .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.End
         ) {
-            if (selectedDate != today) {
-                Button(
-                    onClick = {
-                        selectedDate = LocalDate.now()
-                        scrollToTodayTick++
-                    },
-                    shape = RoundedCornerShape(24.dp)
-                ) { Text("Сегодня") }
-                Spacer(Modifier.height(12.dp))
-            }
-            FloatingActionButton(
-                onClick = { isEditMode = !isEditMode },
-                containerColor = if (isEditMode)
-                    MaterialTheme.colorScheme.primaryContainer else FloatingActionButtonDefaults.containerColor
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (isEditMode) Icons.Filled.Close else Icons.Filled.Edit,
-                    contentDescription = if (isEditMode) "Выйти из редактирования" else "Режим редактирования"
+                if (selectedDate != today) {
+                    Button(
+                        onClick = {
+                            selectedDate = LocalDate.now()
+                            scrollToTodayTick++
+                        },
+                        shape = RoundedCornerShape(24.dp)
+                    ) { Text("Сегодня") }
+                    Spacer(Modifier.width(12.dp))
+                }
+                FloatingActionButton(
+                    onClick = {
+                        isEditMode = !isEditMode
+                        if (isEditMode && editStatus == null)
+                            editStatus = templates.firstOrNull()?.status
+                    },
+                    containerColor = if (isEditMode)
+                        MaterialTheme.colorScheme.primaryContainer else FloatingActionButtonDefaults.containerColor
+                ) {
+                    Icon(
+                        imageVector = if (isEditMode) Icons.Filled.Close else Icons.Filled.Edit,
+                        contentDescription = if (isEditMode) "Выйти из редактирования" else "Режим редактирования"
+                    )
+                }
+            }
+
+            if (isEditMode) {
+                EditModePanel(
+                    templates = templates,
+                    selected = editStatus,
+                    onSelect = { editStatus = it }
                 )
             }
         }
@@ -353,8 +380,6 @@ fun MainApp(
             noteText = notes[selectedDate] ?: "",
             onSaveNote = { viewModel.saveNote(selectedDate, it) },
             onDismiss = { showDaySheet = false },
-            onToggleVacation = { viewModel.toggleOverride(selectedDate, "VACATION") },
-            onToggleExtraWork = { viewModel.toggleOverride(selectedDate, "EXTRA_WORK") },
             onClearOverride = { viewModel.clearOverride(selectedDate) },
             events = events[selectedDate].orEmpty(),
             onAddEvent = { title, time -> viewModel.addEvent(selectedDate, title, time) },
@@ -441,19 +466,6 @@ fun MainApp(
             }
         }
     }
-
-    if (showAssignSheet) {
-        AssignDaySheet(
-            date = selectedDate,
-            templates = templates,
-            currentStatus = overrides[selectedDate],
-            onPick = { status ->
-                if (status == null) viewModel.clearOverride(selectedDate)
-                else viewModel.toggleOverride(selectedDate, status)
-            },
-            onDismiss = { showAssignSheet = false }
-        )
-    }
 }
 
 // ---------- Шапка с видимым месяцем ----------
@@ -489,29 +501,26 @@ private fun CalendarTopBar(
 
 // ---------- Шторка назначения: режим редактирования ----------
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AssignDaySheet(
-    date: LocalDate,
+private fun EditModePanel(
     templates: List<ShiftTemplateEntity>,
-    currentStatus: String?,
-    onPick: (String?) -> Unit,
-    onDismiss: () -> Unit
+    selected: String?,
+    onSelect: (String) -> Unit
 ) {
-    val ruLocale = remember { Locale.forLanguageTag("ru") }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    Surface(
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", ruLocale))
-                    .replaceFirstChar { it.uppercase() },
+                text = "Выберите метку и нажимайте на дни",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
@@ -526,57 +535,68 @@ private fun AssignDaySheet(
 
             data class Option(val status: String, val emoji: String, val label: String, val bg: Color)
 
-            val options = templates.distinctBy { it.status }.map { tpl ->
+            val options = templates.map { tpl ->
                 Option(
                     status = tpl.status,
                     emoji = tpl.emoji,
                     label = tpl.name,
                     bg = statusColors[tpl.status] ?: Color(0xFFD9C6F0)
                 )
-            }
+            } + Option("CLEAR", "🧽", "Стереть", Color(0xFFB0B0B0))
 
-            Row(modifier = Modifier.fillMaxWidth()) {
-                options.forEach { option ->
-                    val selected = currentStatus == option.status
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onPick(option.status) },
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val spacing = 6.dp
+                // 6 ячеек + 5 промежутков между ними = вся ширина панели
+                val cellWidth = (maxWidth - spacing * 5) / 6 - 1.dp
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    options.forEach { option ->
+                        Column(
                             modifier = Modifier
-                                .size(52.dp)
-                                .background(
-                                    if (selected) option.bg.copy(alpha = 1f)
-                                    else option.bg.copy(alpha = 0.6f),
-                                    CircleShape
-                                )
-                                .then(
-                                    if (selected) Modifier.border(
-                                        2.dp, MaterialTheme.colorScheme.primary, CircleShape
-                                    ) else Modifier
-                                )
+                                .width(cellWidth)
+                                .clickable { onSelect(option.status) },
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(text = option.emoji, fontSize = 24.sp)
+                            val isSelected = selected == option.status
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(
+                                        if (isSelected) option.bg.copy(alpha = 1f)
+                                        else option.bg.copy(alpha = 0.6f),
+                                        CircleShape
+                                    )
+                                    .then(
+                                        if (isSelected) Modifier.border(
+                                            2.dp, MaterialTheme.colorScheme.primary, CircleShape
+                                        ) else Modifier
+                                    )
+                            ) {
+                                Text(text = option.emoji, fontSize = 19.sp)
+                            }
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
                         }
-                        Text(
-                            text = option.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
                     }
                 }
             }
 
-            if (currentStatus != null) {
-                OutlinedButton(
-                    onClick = { onPick(null) },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Убрать отметку") }
-            }
+            Text(
+                text = "Повторное нажатие на отмеченный день снимает метку",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -845,8 +865,6 @@ private fun DayDetailsSheet(
     untilNextWork: Int?,
     overrideStatus: String?,
     noteText: String,
-    onToggleVacation: () -> Unit,
-    onToggleExtraWork: () -> Unit,
     onSaveNote: (String) -> Unit,
     onDismiss: () -> Unit,
     onClearOverride: () -> Unit,
@@ -854,7 +872,7 @@ private fun DayDetailsSheet(
     onAddEvent: (String, String?) -> Unit,
     onDeleteEvent: (EventEntity) -> Unit,
     is24h: Boolean
-    ) {
+) {
     val ruLocale = remember { Locale.forLanguageTag("ru") }
     var note by remember(date) { mutableStateOf(noteText) }
     var showAddEvent by remember { mutableStateOf(false) }
@@ -956,22 +974,6 @@ private fun DayDetailsSheet(
                 modifier = Modifier.fillMaxWidth()
             ) { Text("+ Добавить событие") }
 
-            Button(
-                onClick = onToggleVacation,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (overrideStatus == "VACATION") "Отпуск отмечен (нажмите, чтобы отменить)"
-                else "Отметить отпуск")
-            }
-
-            Button(
-                onClick = onToggleExtraWork,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (overrideStatus == "EXTRA_WORK") "Отработка отмечена (нажмите, чтобы отменить)"
-                else "Отметить отработку")
-            }
-
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
@@ -1031,11 +1033,21 @@ private fun AddEventDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(
-                    onClick = { showPicker = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (picked == null) "Выбрать время (необязательно)" else picked!!.format(fmt))
+                // Время: поле только для чтения, поверх — прозрачный слой кликов с пикером
+                Box {
+                    OutlinedTextField(
+                        value = picked?.format(fmt) ?: "",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Время (необязательно)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clickable { showPicker = true }
+                    )
                 }
             }
         },
