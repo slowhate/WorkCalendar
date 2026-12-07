@@ -257,6 +257,11 @@ class WorkViewModel(
                 put("status", t.status); put("name", t.name); put("emoji", t.emoji)
                 put("allDay", t.allDay); put("startTime", t.startTime ?: "")
                 put("endTime", t.endTime ?: "")
+                put("breaks", JSONArray().apply {
+                    t.breaks.forEach { b ->
+                        put(JSONObject().put("start", b.start).put("minutes", b.minutes).put("paid", b.paid))
+                    }
+                })
             }) }
         })
         root.put("settings", JSONObject().apply {
@@ -342,7 +347,14 @@ class WorkViewModel(
                     emoji = o.getString("emoji"),
                     allDay = o.getBoolean("allDay"),
                     startTime = o.getString("startTime").ifBlank { null },
-                    endTime = o.getString("endTime").ifBlank { null }
+                    endTime = o.getString("endTime").ifBlank { null },
+                    breaks = run {
+                        val arr = o.optJSONArray("breaks") ?: JSONArray()
+                        (0 until arr.length()).map { i ->
+                            val b = arr.getJSONObject(i)
+                            BreakItem(b.getString("start"), b.optInt("minutes", 0), b.optBoolean("paid", false))
+                        }
+                    }
                 ))
             }
         }

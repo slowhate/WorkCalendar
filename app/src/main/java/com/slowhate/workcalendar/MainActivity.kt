@@ -113,7 +113,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.AlertDialog
+import com.slowhate.workcalendar.data.BreakItem
 import myapps.sync.SyncPanel
 import com.slowhate.workcalendar.ui.theme.WorkCalendarTheme
 import com.slowhate.workcalendar.widget.WorkWidgetUpdater
@@ -1982,8 +1984,18 @@ private fun TemplatesScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(t.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = if (t.allDay) "Весь день"
-                                    else "${t.startTime ?: "—"}–${t.endTime ?: "—"} · ${KIND_LABELS[t.status] ?: t.status}",
+                                    text = buildString {
+                                        append(if (t.allDay) "Весь день"
+                                        else "${t.startTime ?: "—"}–${t.endTime ?: "—"} · ${KIND_LABELS[t.status] ?: t.status}")
+                                        if (t.breaks.isNotEmpty()) {
+                                            append(" · перерывы: ${t.breaks.size}")
+                                            // Опционально: показать первый перерыв для наглядности
+                                            val first = t.breaks.first()
+                                            append(" (${first.start}, ${first.minutes} мин)")
+                                            if (t.breaks.all { it.paid }) append(" в счёт")
+                                            else if (t.breaks.any { it.paid }) append(" частично")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2361,6 +2373,61 @@ private fun TemplatesEditPanel(
         mutableStateOf(templateToEdit?.endTime?.let { LocalTime.parse(it) } ?: LocalTime.of(18, 0))
     }
     var error by remember { mutableStateOf("") }
+    var hasBreaks by remember(templateToEdit) {
+        mutableStateOf(templateToEdit?.breaks?.isNotEmpty() == true)
+    }
+    var breaks by remember(templateToEdit) { mutableStateOf(templateToEdit?.breaks ?: emptyList()) }
+    var showBreakDialog by remember { mutableStateOf(false) }
+    var editIndex by remember { mutableStateOf(-1) }
+
+    // Временные состояния для редактирования внутри диалога
+    var dialogStart by remember { mutableStateOf(LocalTime.of(12, 0)) }
+    var dialogMinutes by remember { mutableStateOf(30) }
+    var dialogPaid by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showBreakDialog) {
+        if (showBreakDialog && editIndex != -1 && editIndex < breaks.size) {
+            val b = breaks[editIndex]
+            dialogStart = LocalTime.parse(b.start)
+            dialogMinutes = b.minutes
+            dialogPaid = b.paid
+        }
+    }
+
+    if (showBreakDialog) {
+        AlertDialog(
+            onDismissRequest = { showBreakDialog = false },
+            title = { Text(if (editIndex >= 0) "Перерыв ${editIndex + 1}" else "Новый перерыв") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TimeStepperRow("Начало", dialogStart) { dialogStart = it }
+                    BreakMinutesRow(dialogMinutes) { dialogMinutes = it }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = dialogPaid, onCheckedChange = { dialogPaid = it })
+                        Text("Засчитывать в рабочее время")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val updated = BreakItem(
+                        start = dialogStart.toString().take(5),
+                        minutes = dialogMinutes,
+                        paid = dialogPaid
+                    )
+                    breaks = if (editIndex >= 0) {
+                        breaks.toMutableList().also { it[editIndex] = updated }
+                    } else {
+                        breaks + updated
+                    }
+                    showBreakDialog = false
+                }) { Text("Сохранить") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showBreakDialog = false }) { Text("Отмена") }
+            }
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -2433,6 +2500,42 @@ private fun TemplatesEditPanel(
             if (!allDay) {
                 TimeStepperRow("Начало", start) { start = it }
                 TimeStepperRow("Конец", end) { end = it }
+
+                SwitchRow("Перерывы", hasBreaks) { hasBreaks = it }
+                if (hasBreaks) {
+                    Spacer(Modifier.height(8.dp))
+
+                    // Список карточек перерывов
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        breaks.forEachIndexed { i, b ->
+                            BreakListItem(
+                                index = i,
+                                item = b,
+                                onEdit = {
+                                    editIndex = i
+                                    dialogStart = LocalTime.parse(b.start)
+                                    dialogMinutes = b.minutes
+                                    dialogPaid = b.paid
+                                    showBreakDialog = true
+                                },
+                                onDelete = { idx ->
+                                    breaks = breaks.toMutableList().also { it.removeAt(idx) }
+                                }
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            editIndex = -1
+                            dialogStart = LocalTime.of(12, 0)
+                            dialogMinutes = 30
+                            dialogPaid = false
+                            showBreakDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("+ Добавить перерыв") }
+                }
             }
 
             if (error.isNotBlank()) {
@@ -2466,7 +2569,8 @@ private fun TemplatesEditPanel(
                                 emoji = emoji.ifBlank { "🕒" },
                                 allDay = allDay,
                                 startTime = if (allDay) null else start.toString().take(5),
-                                endTime = if (allDay) null else end.toString().take(5)
+                                endTime = if (allDay) null else end.toString().take(5),
+                                breaks = if (allDay || !hasBreaks) emptyList() else breaks
                             )
                         } else {
                             ShiftTemplateEntity(
@@ -2475,7 +2579,8 @@ private fun TemplatesEditPanel(
                                 emoji = emoji.ifBlank { "🕒" },
                                 allDay = allDay,
                                 startTime = if (allDay) null else start.toString().take(5),
-                                endTime = if (allDay) null else end.toString().take(5)
+                                endTime = if (allDay) null else end.toString().take(5),
+                                breaks = if (allDay || !hasBreaks) emptyList() else breaks
                             )
                         }
                         onSave(saved)
@@ -2488,3 +2593,82 @@ private fun TemplatesEditPanel(
         }
     }
 }
+
+@Composable
+private fun BreakMinutesRow(minutes: Int, onChange: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Длительность",
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(
+            onClick = { onChange((minutes - 5).coerceAtLeast(0)) },
+            enabled = minutes > 0
+        ) { Text("−", fontSize = 20.sp) }
+        Text(
+            text = if (minutes >= 60) "${minutes / 60} ч ${(minutes % 60).takeIf { it > 0 }?.let { "$it мин" } ?: ""}".trim()
+            else "$minutes мин",
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        IconButton(
+            onClick = { onChange((minutes + 5).coerceAtMost(480)) },
+            enabled = minutes < 480
+        ) { Text("+", fontSize = 20.sp) }
+    }
+}
+
+@Composable
+private fun BreakListItem(
+    index: Int,
+    item: BreakItem,
+    onEdit: () -> Unit,
+    onDelete: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Перерыв ${index + 1}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 8.dp)
+            )
+            Text(
+                text = "${item.start} • ${item.minutes} мин",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (item.paid) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "В счёт",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onEdit) {
+                Icon(Icons.Default.Edit, contentDescription = "Редактировать", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { onDelete(index) }) {
+                Icon(Icons.Default.Delete, contentDescription = "Удалить", tint = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+

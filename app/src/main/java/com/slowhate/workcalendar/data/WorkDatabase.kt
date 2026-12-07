@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import org.json.JSONArray
+import org.json.JSONObject
 
 class LocalDateConverter {
     @TypeConverter fun fromLocalDate(value: LocalDate?): String? = value?.toString()
@@ -121,11 +123,11 @@ interface SettingsDao {
         HolidayEntity::class, NoteEntity::class, SettingEntity::class,
         EventEntity::class, ShiftTemplateEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = false
 )
+@TypeConverters(LocalDateConverter::class, BreakListConverter::class)
 
-@TypeConverters(LocalDateConverter::class)
 abstract class WorkDatabase : RoomDatabase() {
     abstract fun scheduleDao(): ScheduleDao
     abstract fun dayOverrideDao(): DayOverrideDao
@@ -146,7 +148,7 @@ abstract class WorkDatabase : RoomDatabase() {
                     WorkDatabase::class.java,
                     "work_calendar.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build().also { INSTANCE = it }
             }
         }
@@ -187,13 +189,49 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
 @Entity(tableName = "shift_templates")
 data class ShiftTemplateEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val status: String,      // "WORK", "EXTRA_WORK", "VACATION", "SICK", "TRAINING"
+    val status: String,
     val name: String,
     val emoji: String,
     val allDay: Boolean,
-    val startTime: String?,  // "09:00" или null — весь день
-    val endTime: String?
+    val startTime: String?,
+    val endTime: String?,
+    val breaks: List<BreakItem> = emptyList()
 )
+
+data class BreakItem(
+    val start: String,   // "13:00"
+    val minutes: Int,    // длительность в минутах
+    val paid: Boolean    // true — засчитывается в рабочее время
+)
+
+class BreakListConverter {
+    @TypeConverter
+    fun fromBreaks(breaks: List<BreakItem>): String {
+        val arr = JSONArray()
+        breaks.forEach { b ->
+            arr.put(
+                JSONObject()
+                .put("start", b.start)
+                .put("minutes", b.minutes)
+                .put("paid", b.paid))
+        }
+        return arr.toString()
+    }
+
+    @TypeConverter
+    fun toBreaks(json: String?): List<BreakItem> {
+        if (json.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                BreakItem(o.getString("start"), o.optInt("minutes", 0), o.optBoolean("paid", false))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+}
 
 @Dao
 interface ShiftTemplateDao {
@@ -219,5 +257,53 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         )
     }
 }
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `shift_templates` ADD COLUMN `breakStart` TEXT")
+        db.execSQL("ALTER TABLE `shift_templates` ADD COLUMN `breakMinutes` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `shift_templates` ADD COLUMN `breakPaid` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `shift_templates_new` (" +
+                    "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`status` TEXT NOT NULL, `name` TEXT NOT NULL, `emoji` TEXT NOT NULL, " +
+                    "`allDay` INTEGER NOT NULL, `startTime` TEXT, `endTime` TEXT, " +
+                    "`breaks` TEXT NOT NULL)"
+        )
+        val cursor = db.query(
+            "SELECT id, status, name, emoji, allDay, startTime, endTime, breakStart, breakMinutes, breakPaid FROM shift_templates"
+        )
+        val insert = db.compileStatement(
+            "INSERT INTO `shift_templates_new` (`id`, `status`, `name`, `emoji`, `allDay`, `startTime`, `endTime`, `breaks`) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        while (cursor.moveToNext()) {
+            // Старый одиночный перерыв превращаем в список из одного элемента
+            val breaksJson = if (cursor.isNull(7)) "[]" else
+                JSONArray().put(JSONObject()
+                    .put("start", cursor.getString(7))
+                    .put("minutes", cursor.getInt(8))
+                    .put("paid", cursor.getInt(9) != 0)).toString()
+            insert.bindLong(1, cursor.getLong(0))
+            insert.bindString(2, cursor.getString(1))
+            insert.bindString(3, cursor.getString(2))
+            insert.bindString(4, cursor.getString(3))
+            insert.bindLong(5, if (cursor.getInt(4) != 0) 1L else 0L)
+            if (cursor.isNull(5)) insert.bindNull(6) else insert.bindString(6, cursor.getString(5))
+            if (cursor.isNull(6)) insert.bindNull(7) else insert.bindString(7, cursor.getString(6))
+            insert.bindString(8, breaksJson)
+            insert.executeInsert()
+        }
+        cursor.close()
+        db.execSQL("DROP TABLE `shift_templates`")
+        db.execSQL("ALTER TABLE `shift_templates_new` RENAME TO `shift_templates`")
+    }
+}
+
 
 
