@@ -78,6 +78,7 @@ object WorkWidgetUpdater {
         val settings = db.settingsDao().observeAll().first()
             .associate { it.key to it.value }
         val eventsByDate = db.eventDao().observeAll().first().groupBy { it.date }
+        val templates = db.shiftTemplateDao().observeAll().first()
         val holidaysAreDaysOff = (settings["holidays_are_days_off"] ?: "true").toBoolean()
 
         val today = LocalDate.now()
@@ -91,14 +92,22 @@ object WorkWidgetUpdater {
         val info = resolveDay(date, schedules, overrides, effectiveHolidays, holidaysAreDaysOff)
         val event = eventsByDate[date]?.firstOrNull()
 
-        // Приоритет показа: событие → статус дня → выходной.
-        // Хочешь наоборот — поменяй местами первые две ветки
+        // Время смены: из шаблона графика, для ручной отметки — из её шаблона
+        val workingKind = info.kind == DayKind.WORK || info.kind == DayKind.EXTRA_WORK
+        val time: String? = if (workingKind) {
+            val tpl = info.schedule?.templateId
+                ?.let { id -> templates.firstOrNull { it.id == id } }
+                ?: templates.firstOrNull {
+                    it.status == info.kind.name && !it.allDay &&
+                            it.startTime != null && it.endTime != null
+                }
+            tpl?.let { "${it.startTime} – ${it.endTime}" }
+        } else null
+
         val status: String
-        val time: String?
         val icon: String
         if (event != null) {
             status = event.title
-            time = event.time
             icon = "📌"
         } else {
             when (info.kind) {
@@ -113,9 +122,6 @@ object WorkWidgetUpdater {
                 DayKind.HOLIDAY -> { status = info.holidayName ?: "Праздник"; icon = "🎉" }
                 DayKind.REST -> { status = "Выходной"; icon = "😴" }
             }
-            time = if (info.kind == DayKind.WORK || info.kind == DayKind.EXTRA_WORK) {
-                info.schedule?.takeIf { it.useTime }?.let { "${it.workStart} – ${it.workEnd}" }
-            } else null
         }
 
         val ru = Locale.forLanguageTag("ru")

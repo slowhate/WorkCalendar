@@ -14,25 +14,25 @@ class LocalDateConverter {
     @TypeConverter fun toLocalDate(value: String?): LocalDate? = value?.let { LocalDate.parse(it) }
 }
 
-// График: действует со startDate и до старта следующего графика
+// График: действует со startDate и до старта следующего графика.
+// Время смены и перерывы берутся из шаблона (templateId)
 @Entity(tableName = "schedules")
 data class ScheduleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val workDays: Int,        // рабочих дней подряд
-    val restDays: Int,        // выходных подряд
-    val isWeekly: Boolean,    // true — привязка к дню недели (5/2), false — цикл от даты старта
-    val startDate: LocalDate, // с какой даты действует
-    val useTime: Boolean,
-    val workStart: String,    // "09:00"
-    val workEnd: String       // "18:00"
+    val workDays: Int,
+    val restDays: Int,
+    val isWeekly: Boolean,
+    val startDate: LocalDate,
+    val templateId: Long? = null
 )
 
 // Ручные отметки: отпуск и отработка. Сильнее графика и праздников
 @Entity(tableName = "day_overrides")
 data class DayOverrideEntity(
     @PrimaryKey val date: LocalDate,
-    val status: String // "VACATION" | "EXTRA_WORK"
+    val status: String,
+    val templateId: Long? = null   // null — старые отметки или «Стереть»
 )
 
 // Свои праздники и переносы (фиксированные — кодом в domain)
@@ -123,9 +123,10 @@ interface SettingsDao {
         HolidayEntity::class, NoteEntity::class, SettingEntity::class,
         EventEntity::class, ShiftTemplateEntity::class
     ],
-    version = 5,
+    version = 8,
     exportSchema = false
 )
+
 @TypeConverters(LocalDateConverter::class, BreakListConverter::class)
 
 abstract class WorkDatabase : RoomDatabase() {
@@ -148,7 +149,7 @@ abstract class WorkDatabase : RoomDatabase() {
                     WorkDatabase::class.java,
                     "work_calendar.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,  MIGRATION_5_6,  MIGRATION_6_7, MIGRATION_7_8)
                     .build().also { INSTANCE = it }
             }
         }
@@ -238,7 +239,7 @@ interface ShiftTemplateDao {
     @Query("SELECT * FROM shift_templates ORDER BY id ASC")
     fun observeAll(): Flow<List<ShiftTemplateEntity>>
     @Insert
-    suspend fun insert(template: ShiftTemplateEntity)
+    suspend fun insert(template: ShiftTemplateEntity): Long
     @Delete
     suspend fun delete(template: ShiftTemplateEntity)
     @Update
@@ -302,6 +303,35 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         cursor.close()
         db.execSQL("DROP TABLE `shift_templates`")
         db.execSQL("ALTER TABLE `shift_templates_new` RENAME TO `shift_templates`")
+    }
+}
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `day_overrides` ADD COLUMN `templateId` INTEGER")
+    }
+}
+
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE schedules ADD COLUMN templateId INTEGER")
+    }
+}
+
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `schedules_new` (" +
+                    "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`name` TEXT NOT NULL, `workDays` INTEGER NOT NULL, `restDays` INTEGER NOT NULL, " +
+                    "`isWeekly` INTEGER NOT NULL, `startDate` TEXT NOT NULL, `templateId` INTEGER)"
+        )
+        db.execSQL(
+            "INSERT INTO `schedules_new` (id, name, workDays, restDays, isWeekly, startDate) " +
+                    "SELECT id, name, workDays, restDays, isWeekly, startDate FROM `schedules`"
+        )
+        db.execSQL("DROP TABLE `schedules`")
+        db.execSQL("ALTER TABLE `schedules_new` RENAME TO `schedules`")
     }
 }
 

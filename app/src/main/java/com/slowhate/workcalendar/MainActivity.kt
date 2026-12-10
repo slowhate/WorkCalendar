@@ -116,6 +116,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.AlertDialog
 import com.slowhate.workcalendar.data.BreakItem
+import com.slowhate.workcalendar.data.DayOverrideEntity
+import com.slowhate.workcalendar.domain.netWorkedMinutes
 import myapps.sync.SyncPanel
 import com.slowhate.workcalendar.ui.theme.WorkCalendarTheme
 import com.slowhate.workcalendar.widget.WorkWidgetUpdater
@@ -225,7 +227,7 @@ fun MainApp(
     var showSettings by remember { mutableStateOf(false) }
     var showDaySheet by remember { mutableStateOf(false) }
     var isEditMode by remember { mutableStateOf(false) }
-    var editStatus by remember { mutableStateOf<String?>(null) }
+    var editTemplateId by remember { mutableStateOf<Long?>(null) }   // null = метка не выбрана, -1 = «Стереть»
     var scrollToTodayTick by remember { mutableStateOf(0) }
     var settingsSection by remember { mutableStateOf<String?>(null) }
     var lastSection by remember { mutableStateOf<String?>(null) }
@@ -306,10 +308,11 @@ fun MainApp(
                 scrollToTodayTick = scrollToTodayTick,
                 onDayClick = { date ->
                     if (isEditMode) {
-                        when (editStatus) {
-                            "CLEAR" -> viewModel.clearOverride(date)
+                        when (editTemplateId) {
+                            -1L -> viewModel.clearOverride(date)
                             null -> { /* метка не выбрана — ничего не делаем */ }
-                            else -> viewModel.toggleOverride(date, editStatus!!)
+                            else -> templates.firstOrNull { it.id == editTemplateId }
+                                ?.let { viewModel.toggleOverride(date, it) }
                         }
                     } else {
                         selectedDate = date
@@ -349,8 +352,8 @@ fun MainApp(
                 FloatingActionButton(
                     onClick = {
                         isEditMode = !isEditMode
-                        if (isEditMode && editStatus == null)
-                            editStatus = templates.firstOrNull()?.status
+                        if (isEditMode && editTemplateId == null)
+                            editTemplateId = templates.firstOrNull()?.id
                     },
                     containerColor = if (isEditMode)
                         MaterialTheme.colorScheme.primaryContainer else FloatingActionButtonDefaults.containerColor
@@ -365,8 +368,8 @@ fun MainApp(
             if (isEditMode) {
                 EditModePanel(
                     templates = templates,
-                    selected = editStatus,
-                    onSelect = { editStatus = it }
+                    selectedId = editTemplateId,
+                    onSelect = { editTemplateId = it }
                 )
             }
         }
@@ -379,6 +382,7 @@ fun MainApp(
             untilNextRest = untilNextRest,
             untilNextWork = untilNextWork,
             overrideStatus = overrides[selectedDate],
+            templates = templates,
             noteText = notes[selectedDate] ?: "",
             onSaveNote = { viewModel.saveNote(selectedDate, it) },
             onDismiss = { showDaySheet = false },
@@ -412,6 +416,7 @@ fun MainApp(
                     when (settingsSection ?: lastSection) {
                         "schedules" -> SchedulesScreen(
                             schedules = schedules,
+                            templates = templates,
                             appSettings = appSettings,
                             onSetSetting = viewModel::setSettingRaw,
                             onSaveSchedule = viewModel::saveSchedule,
@@ -506,8 +511,8 @@ private fun CalendarTopBar(
 @Composable
 private fun EditModePanel(
     templates: List<ShiftTemplateEntity>,
-    selected: String?,
-    onSelect: (String) -> Unit
+    selectedId: Long?,
+    onSelect: (Long) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -535,16 +540,16 @@ private fun EditModePanel(
                 "WORK" to Color(0xFFD9C6F0)
             )
 
-            data class Option(val status: String, val emoji: String, val label: String, val bg: Color)
+            data class Option(val id: Long, val emoji: String, val label: String, val bg: Color)
 
             val options = templates.map { tpl ->
                 Option(
-                    status = tpl.status,
+                    id = tpl.id,
                     emoji = tpl.emoji,
                     label = tpl.name,
                     bg = statusColors[tpl.status] ?: Color(0xFFD9C6F0)
                 )
-            } + Option("CLEAR", "🧽", "Стереть", Color(0xFFB0B0B0))
+            } + Option(-1L, "🧽", "Стереть", Color(0xFFB0B0B0))
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val spacing = 6.dp
@@ -560,10 +565,10 @@ private fun EditModePanel(
                         Column(
                             modifier = Modifier
                                 .width(cellWidth)
-                                .clickable { onSelect(option.status) },
+                                .clickable { onSelect(option.id) },
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            val isSelected = selected == option.status
+                            val isSelected = selectedId == option.id
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -866,6 +871,7 @@ private fun DayDetailsSheet(
     untilNextRest: Int?,
     untilNextWork: Int?,
     overrideStatus: String?,
+    templates: List<ShiftTemplateEntity>,
     noteText: String,
     onSaveNote: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -913,8 +919,26 @@ private fun DayDetailsSheet(
             }
             val details = buildList {
                 info.holidayName?.let { add(it) }
-                if (info.schedule?.useTime == true)
-                    add("${formatTime(info.schedule.workStart, is24h)}–${formatTime(info.schedule.workEnd, is24h)}")
+                val dayTemplate = info.schedule?.templateId
+                    ?.let { id -> templates.firstOrNull { it.id == id } }
+                    ?: if (info.kind == DayKind.WORK || info.kind == DayKind.EXTRA_WORK)
+                        templates.firstOrNull {
+                            it.status == info.kind.name && !it.allDay &&
+                                    it.startTime != null && it.endTime != null
+                        } else null
+                if (dayTemplate?.startTime != null && dayTemplate?.endTime != null) {
+                    add("${formatTime(dayTemplate.startTime, is24h)}–${formatTime(dayTemplate.endTime, is24h)}")
+                    val breaks = dayTemplate.breaks
+                    if (breaks.isNotEmpty()) {
+                        val total = breaks.sumOf { it.minutes }
+                        val paid = breaks.filter { it.paid }.sumOf { it.minutes }
+                        add(
+                            if (paid == 0) "перерывы: ${formatMinutes(total)} (не в счёт)"
+                            else if (paid == total) "перерывы: ${formatMinutes(total)} (в счёт оплаты)"
+                            else "перерывы: ${formatMinutes(total)} (${formatMinutes(paid)} в счёт оплаты)"
+                        )
+                    }
+                }
                 val count = if (isWorkingDay) untilNextRest else untilNextWork
                 if (count != null) {
                     add(if (isWorkingDay) "до выходных: $count дн." else "до рабочего дня: $count дн.")
@@ -1107,19 +1131,36 @@ private fun durationHours(start: String, end: String): Double {
     return mins / 60.0
 }
 
+private fun formatMinutes(min: Int): String =
+    if (min % 60 == 0) "${min / 60} ч"
+    else if (min < 60) "$min мин"
+    else "${min / 60} ч ${(min % 60).toString().padStart(2, '0')} м"
+
+
 private fun hoursForDay(
     kind: DayKind,
     schedule: ScheduleEntity?,
-    templates: List<ShiftTemplateEntity>
+    templates: List<ShiftTemplateEntity>,
+    override: DayOverrideEntity? = null
 ): Double? {
-    val tpl = templates.firstOrNull {
-        it.status == kind.name && !it.allDay && it.startTime != null && it.endTime != null
+    // 1. Шаблон ручной отметки (по привязке, иначе первый шаблон со временем под этот статус)
+    val byOverride = override?.templateId?.let { id -> templates.firstOrNull { it.id == id } }
+        ?: templates.firstOrNull {
+            it.status == kind.name && !it.allDay && it.startTime != null && it.endTime != null
+        }
+    if (byOverride != null) {
+        return if (byOverride.allDay || byOverride.startTime == null || byOverride.endTime == null) 8.0
+        else netWorkedMinutes(byOverride.startTime, byOverride.endTime, byOverride.breaks) / 60.0
     }
-    if (tpl != null) return durationHours(tpl.startTime!!, tpl.endTime!!)
+    // 2. Шаблон графика
+    val bySchedule = schedule?.templateId?.let { id -> templates.firstOrNull { it.id == id } }
+    if (bySchedule != null && bySchedule.startTime != null && bySchedule.endTime != null) {
+        return netWorkedMinutes(bySchedule.startTime, bySchedule.endTime, bySchedule.breaks) / 60.0
+    }
+    // 3. Дефолты: старые графики без шаблона считаются полными днями
     return when (kind) {
-        DayKind.WORK -> schedule?.let { if (it.useTime) durationHours(it.workStart, it.workEnd) else 8.0 } ?: 8.0
+        DayKind.WORK, DayKind.VACATION, DayKind.SICK, DayKind.TRAINING -> 8.0
         DayKind.EXTRA_WORK -> 4.0
-        DayKind.VACATION, DayKind.SICK, DayKind.TRAINING -> 8.0
         DayKind.REST, DayKind.HOLIDAY -> null
     }
 }
@@ -1187,6 +1228,7 @@ private fun SettingsRow(title: String, onClick: () -> Unit) {
 @Composable
 private fun SchedulesScreen(
     schedules: List<ScheduleEntity>,
+    templates: List<ShiftTemplateEntity>,
     appSettings: Map<String, String>,
     onSetSetting: (String, String) -> Unit,
     onSaveSchedule: (ScheduleEntity) -> Unit,
@@ -1293,12 +1335,18 @@ private fun SchedulesScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (s.useTime) {
+                                    val tpl = templates.firstOrNull { it.id == s.templateId }
+                                    if (tpl != null) {
                                         Text(
-                                            text = "${formatTime(s.workStart, timeFormat == "24H")}–" +
-                                                    formatTime(s.workEnd, timeFormat == "24H"),
+                                            text = "${tpl.emoji} ${tpl.name} · ${tpl.startTime}–${tpl.endTime}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Шаблон не выбран",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
                                         )
                                     }
                                 }
@@ -1335,6 +1383,7 @@ private fun SchedulesScreen(
         ) {
             ScheduleEditPanel(
                 schedule = editing,
+                templates = templates,
                 onSave = {
                     onSaveSchedule(it)
                     showPanel = false
@@ -2054,6 +2103,7 @@ private fun TemplatesScreen(
 @Composable
 private fun ScheduleEditPanel(
     schedule: ScheduleEntity?,   // null — создание, не null — редактирование
+    templates: List<ShiftTemplateEntity>,
     onSave: (ScheduleEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -2066,14 +2116,11 @@ private fun ScheduleEditPanel(
     var preset by remember(schedule) { mutableIntStateOf(initialPreset) }
     var name by remember(schedule) { mutableStateOf(schedule?.name ?: "") }
     var workDays by remember(schedule) { mutableIntStateOf(schedule?.workDays ?: 2) }
+    val workTemplates = templates.filter { !it.allDay && it.startTime != null && it.endTime != null }
+    var selectedTemplateId by remember(schedule) {
+        mutableStateOf(schedule?.templateId?.takeIf { id -> workTemplates.any { it.id == id } })
+    }
     var restDays by remember(schedule) { mutableIntStateOf(schedule?.restDays ?: 2) }
-    var useTime by remember(schedule) { mutableStateOf(schedule?.useTime ?: true) }
-    var workStart by remember(schedule) {
-        mutableStateOf(schedule?.workStart?.let { LocalTime.parse(it) } ?: LocalTime.of(9, 0))
-    }
-    var workEnd by remember(schedule) {
-        mutableStateOf(schedule?.workEnd?.let { LocalTime.parse(it) } ?: LocalTime.of(18, 0))
-    }
     var startDate by remember(schedule) { mutableStateOf(schedule?.startDate ?: LocalDate.now()) }
 
     Box(
@@ -2123,10 +2170,25 @@ private fun ScheduleEditPanel(
 
             DateField("Действует с", startDate) { startDate = it }
 
-            SwitchRow("Указывать время работы", useTime) { useTime = it }
-            if (useTime) {
-                TimeStepperRow("Начало работы", workStart) { workStart = it }
-                TimeStepperRow("Конец работы", workEnd) { workEnd = it }
+            Text("Шаблон рабочей смены", style = MaterialTheme.typography.bodyLarge)
+            if (workTemplates.isEmpty()) {
+                Text(
+                    "Нет шаблонов со временем — создайте в разделе «Шаблоны»",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                workTemplates.forEach { t ->
+                    FilterChip(
+                        selected = selectedTemplateId == t.id,
+                        onClick = { selectedTemplateId = t.id },
+                        label = { Text("${t.emoji} ${t.name} · ${t.startTime}–${t.endTime}") }
+                    )
+                }
             }
 
             Button(
@@ -2136,6 +2198,7 @@ private fun ScheduleEditPanel(
                         1 -> Triple(6, 1, true)
                         else -> Triple(workDays, restDays, false)
                     }
+                    val tplId = selectedTemplateId
                     val saved = if (schedule != null) {
                         schedule.copy(
                             name = name.ifBlank { "График ${wd}/${rd}" },
@@ -2143,9 +2206,7 @@ private fun ScheduleEditPanel(
                             restDays = rd,
                             isWeekly = weekly,
                             startDate = startDate,
-                            useTime = useTime,
-                            workStart = workStart.toString().take(5),
-                            workEnd = workEnd.toString().take(5)
+                            templateId = tplId
                         )
                     } else {
                         ScheduleEntity(
@@ -2154,14 +2215,13 @@ private fun ScheduleEditPanel(
                             restDays = rd,
                             isWeekly = weekly,
                             startDate = startDate,
-                            useTime = useTime,
-                            workStart = workStart.toString().take(5),
-                            workEnd = workEnd.toString().take(5)
+                            templateId = tplId
                         )
                     }
                     onSave(saved)
                     onDismiss()
                 },
+                enabled = selectedTemplateId != null,   // без шаблона сохранить нельзя
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 12.dp)

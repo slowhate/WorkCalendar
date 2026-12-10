@@ -4,6 +4,10 @@ import com.slowhate.workcalendar.data.ScheduleEntity
 import java.time.LocalDate
 import java.time.MonthDay
 import java.time.temporal.ChronoUnit
+import com.slowhate.workcalendar.data.BreakItem
+import java.time.LocalTime
+import kotlin.math.max
+import kotlin.math.min
 
 enum class DayKind { WORK, REST, HOLIDAY, VACATION, EXTRA_WORK, SICK, TRAINING }
 
@@ -52,7 +56,6 @@ fun resolveDay(
     val schedule = currentSchedule(date, schedules)
     val name = customHolidays[date]
 
-    // 1. Ручные отметки сильнее всего
     // 1. Ручные отметки сильнее всего
     when (overrides[date]) {
         "VACATION" -> return DayInfo(DayKind.VACATION, schedule, name != null, name)
@@ -105,3 +108,31 @@ fun daysUntilNext(
     return null
 }
 
+// Разбивает интервал на минутной окружности (0..1439) на куски без перехода через полночь
+private fun splitInterval(start: Int, length: Int): List<Pair<Int, Int>> {
+    if (length <= 0) return emptyList()
+    val s = ((start % 1440) + 1440) % 1440
+    return if (s + length <= 1440) listOf(s to length)
+    else listOf(s to (1440 - s), 0 to (length - (1440 - s)))
+}
+
+private fun overlap(a: List<Pair<Int, Int>>, b: List<Pair<Int, Int>>): Int =
+    a.sumOf { (as0, al) -> b.sumOf { (bs, bl) ->
+        (min(as0 + al, bs + bl) - max(as0, bs)).coerceAtLeast(0)
+    } }
+
+/**
+ * Чистые рабочие минуты смены: [start, end) минус непла́ченные перерывы.
+ * Ночные смены поддерживаются: длительность < 0 трактуется как переход через полночь.
+ */
+fun netWorkedMinutes(startTime: String, endTime: String, breaks: List<BreakItem>): Int {
+    val s = LocalTime.parse(startTime)
+    val e = LocalTime.parse(endTime)
+    val total = ChronoUnit.MINUTES.between(s, e).let { if (it <= 0) it + 1440 else it }.toInt()
+    val shift = splitInterval(s.hour * 60 + s.minute, total)
+    val unpaid = breaks.filter { !it.paid }.sumOf { b ->
+        val bs = LocalTime.parse(b.start)
+        overlap(shift, splitInterval(bs.hour * 60 + bs.minute, b.minutes))
+    }
+    return (total - unpaid).coerceAtLeast(0)
+}

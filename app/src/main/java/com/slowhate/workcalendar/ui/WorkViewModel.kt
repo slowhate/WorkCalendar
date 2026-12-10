@@ -65,6 +65,10 @@ class WorkViewModel(
         .map { list -> list.associate { it.date to it.status } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
+    val overrideEntities: StateFlow<Map<LocalDate, DayOverrideEntity>> = overrideDao.observeAll()
+        .map { list -> list.associate { it.date to it } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     val notes: StateFlow<Map<LocalDate, String>> = noteDao.observeAll()
         .map { list -> list.associate { it.date to it.text } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
@@ -110,10 +114,11 @@ class WorkViewModel(
     fun deleteEvent(event: EventEntity) = viewModelScope.launch {
         eventDao.delete(event)
     }
-    fun toggleOverride(date: LocalDate, status: String) {
+
+    fun toggleOverride(date: LocalDate, template: ShiftTemplateEntity) {
         viewModelScope.launch {
-            if (overrides.value[date] == status) overrideDao.deleteByDate(date)
-            else overrideDao.insert(DayOverrideEntity(date, status))
+            if (overrides.value[date] == template.status) overrideDao.deleteByDate(date)
+            else overrideDao.insert(DayOverrideEntity(date, template.status, template.id))
         }
     }
 
@@ -223,13 +228,17 @@ class WorkViewModel(
             schedules.value.forEach { s -> put(JSONObject().apply {
                 put("name", s.name); put("workDays", s.workDays)
                 put("restDays", s.restDays); put("isWeekly", s.isWeekly)
-                put("startDate", s.startDate.toString()); put("useTime", s.useTime)
-                put("workStart", s.workStart); put("workEnd", s.workEnd)
+                put("startDate", s.startDate.toString())
+                put("templateId", s.templateId ?: -1)   // -1 = нет привязки
             }) }
         })
         root.put("overrides", JSONArray().apply {
-            overrides.value.forEach { (d, v) ->
-                put(JSONObject().put("date", d.toString()).put("value", v))
+            overrideEntities.value.forEach { (d, o) ->
+                put(JSONObject().apply {
+                    put("date", d.toString())
+                    put("value", o.status)
+                    put("templateId", o.templateId ?: -1)   // -1 = нет привязки
+                })
             }
         })
         root.put("notes", JSONArray().apply {
@@ -254,6 +263,7 @@ class WorkViewModel(
         })
         root.put("templates", JSONArray().apply {
             templates.value.forEach { t -> put(JSONObject().apply {
+                put("id", t.id)
                 put("status", t.status); put("name", t.name); put("emoji", t.emoji)
                 put("allDay", t.allDay); put("startTime", t.startTime ?: "")
                 put("endTime", t.endTime ?: "")
@@ -273,20 +283,46 @@ class WorkViewModel(
     private suspend fun applyImportJson(json: String) = withContext(Dispatchers.IO) {
         val root = JSONObject(json)
 
-        // Полная замена: сначала очищаем, потом вставляем пришедшее
+        // Полная замена: сначала очищаем, потом вставляем пришедшее.
+        // Порядок важен: шаблоны первыми — их новые id нужны графикам и отметкам
+
+        templateDao.deleteAll()
+        val templateIdMap = mutableMapOf<Long, Long>()
+        root.getJSONArray("templates").let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val newId = templateDao.insert(ShiftTemplateEntity(
+                    status = o.getString("status"),
+                    name = o.getString("name"),
+                    emoji = o.getString("emoji"),
+                    allDay = o.getBoolean("allDay"),
+                    startTime = o.getString("startTime").ifBlank { null },
+                    endTime = o.getString("endTime").ifBlank { null },
+                    breaks = run {
+                        val arr = o.optJSONArray("breaks") ?: JSONArray()
+                        (0 until arr.length()).map { i ->
+                            val b = arr.getJSONObject(i)
+                            BreakItem(b.getString("start"), b.optInt("minutes", 0), b.optBoolean("paid", false))
+                        }
+                    }
+                ))
+                val oldId = o.optLong("id", -1L)
+                if (oldId >= 0) templateIdMap[oldId] = newId
+            }
+        }
+
         scheduleDao.deleteAll()
         root.getJSONArray("schedules").let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val tid = o.optLong("templateId", -1L)
                 scheduleDao.insert(ScheduleEntity(
                     name = o.getString("name"),
                     workDays = o.getInt("workDays"),
                     restDays = o.getInt("restDays"),
                     isWeekly = o.getBoolean("isWeekly"),
                     startDate = LocalDate.parse(o.getString("startDate")),
-                    useTime = o.getBoolean("useTime"),
-                    workStart = o.getString("workStart"),
-                    workEnd = o.getString("workEnd")
+                    templateId = if (tid >= 0) templateIdMap[tid] else null
                 ))
             }
         }
@@ -295,9 +331,12 @@ class WorkViewModel(
         root.getJSONArray("overrides").let { arr ->
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val tid = o.optLong("templateId", -1L)
                 overrideDao.insert(DayOverrideEntity(
                     date = LocalDate.parse(o.getString("date")),
-                    status = o.getString("value")
+                    status = o.getString("value"),
+                    // известный id — переназначаем, неизвестный — null, сработает подстраховка по статусу
+                    templateId = if (tid >= 0) templateIdMap[tid] else null
                 ))
             }
         }
@@ -333,28 +372,6 @@ class WorkViewModel(
                     date = LocalDate.parse(o.getString("date")),
                     title = o.getString("title"),
                     time = time.ifBlank { null }
-                ))
-            }
-        }
-
-        templateDao.deleteAll()
-        root.getJSONArray("templates").let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                templateDao.insert(ShiftTemplateEntity(
-                    status = o.getString("status"),
-                    name = o.getString("name"),
-                    emoji = o.getString("emoji"),
-                    allDay = o.getBoolean("allDay"),
-                    startTime = o.getString("startTime").ifBlank { null },
-                    endTime = o.getString("endTime").ifBlank { null },
-                    breaks = run {
-                        val arr = o.optJSONArray("breaks") ?: JSONArray()
-                        (0 until arr.length()).map { i ->
-                            val b = arr.getJSONObject(i)
-                            BreakItem(b.getString("start"), b.optInt("minutes", 0), b.optBoolean("paid", false))
-                        }
-                    }
                 ))
             }
         }
