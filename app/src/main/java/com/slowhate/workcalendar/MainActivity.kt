@@ -1,5 +1,6 @@
 package com.slowhate.workcalendar
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -7,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -109,12 +111,17 @@ import kotlin.math.roundToInt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import com.slowhate.workcalendar.data.BreakItem
 import com.slowhate.workcalendar.data.DayOverrideEntity
 import com.slowhate.workcalendar.domain.netWorkedMinutes
@@ -122,8 +129,11 @@ import myapps.sync.SyncPanel
 import com.slowhate.workcalendar.ui.theme.WorkCalendarTheme
 import com.slowhate.workcalendar.widget.WorkWidgetUpdater
 import kotlinx.coroutines.runBlocking
+import myapps.icons.AppIcon
+import myapps.icons.IconSwitcher
 
 class MainActivity : ComponentActivity() {
+    @RequiresApi(Build.VERSION_CODES.S)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -202,6 +212,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@RequiresApi(Build.VERSION_CODES.S)
 @Composable
 fun MainApp(
     viewModel: WorkViewModel,
@@ -1515,6 +1526,8 @@ private fun AppearanceScreen(
     onSetHolidayColor: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1560,6 +1573,67 @@ private fun AppearanceScreen(
                 }
             }
         }
+
+        Text("Иконка приложения", style = MaterialTheme.typography.titleMedium)
+
+        val appIcons = remember {
+            val aliasBase = context.packageName
+            listOf(
+                AppIcon("A", "Тёмная", "$aliasBase.LauncherStyleA", R.drawable.icon_preview_a),
+                AppIcon("B", "Светлая", "$aliasBase.LauncherStyleB", R.drawable.icon_preview_b)
+            )
+        }
+        var selectedIconKey by remember { mutableStateOf(IconSwitcher.getCurrent(context, appIcons).key) }
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(appIcons.size) { i ->
+                val icon = appIcons[i]
+                IconStylePreview(
+                    selected = icon.key == selectedIconKey,
+                    label = icon.title,
+                    iconRes = icon.iconRes,
+                    onClick = {
+                        selectedIconKey = icon.key
+                        IconSwitcher.apply(context, appIcons, icon.key)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IconStylePreview(
+    selected: Boolean,
+    label: String,
+    iconRes: Int,
+    onClick: () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outlineVariant,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .clickable(onClick = onClick)
+        ) {
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = label,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

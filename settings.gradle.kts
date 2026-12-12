@@ -38,5 +38,7 @@ include(":core")
 project(":core").projectDir = file("gradle-base/core")
 include(":sync")
 project(":sync").projectDir = file("gradle-base/sync")
+include(":icons")
+project(":icons").projectDir = file("gradle-base/icons")
 
  
